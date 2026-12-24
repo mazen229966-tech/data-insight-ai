@@ -1,0 +1,89 @@
+{
+  "name": "DI-AI 05 · Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "da4e8f0a-5eee-5257-96ac-d85b7a3bbe91",
+      "name": "Catch Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Set this workflow in each workflow's Settings → Error Workflow.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalise the error payload so it can be logged and read by a human.\nconst e = $json;\nreturn [{ json: {\n  workflow: e.workflow?.name || 'unknown',\n  node: e.execution?.lastNodeExecuted || 'unknown',\n  message: String(e.execution?.error?.message || e.error?.message || 'unknown error').slice(0, 800),\n  stack: String(e.execution?.error?.stack || '').slice(0, 1500),\n  execution_id: e.execution?.id || null,\n  occurred_at: new Date().toISOString()\n} }];"
+      },
+      "id": "c0f201f8-614f-5064-8c81-16bc109515e3",
+      "name": "Format Error Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO query_logs (question, generated_sql, row_count, duration_ms, status, error_message)\nVALUES (NULL, NULL, 0, 0, 'failed',\n  '{{ String($json.workflow + ' / ' + $json.node + ': ' + $json.message).replace(/'/g, \"''\") }}');",
+        "options": {}
+      },
+      "id": "259c2007-be9c-50d7-9dd6-b6a1ef58443a",
+      "name": "Persist Failure Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "Failures are auditable, not silent.",
+      "notesInFlow": false
+    }
+  ],
+  "connections": {
+    "Catch Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Format Error Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error Details": {
+      "main": [
+        [
+          {
+            "node": "Persist Failure Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "versionId": "4a0f69b3-8a8c-5717-9601-7fa0a26aa4f0",
+  "meta": {
+    "instanceId": "data-insight-ai"
+  },
+  "tags": []
+}

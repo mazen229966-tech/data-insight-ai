@@ -1,0 +1,46 @@
+{
+  "results": [
+    [
+      "dashboard KPI rendered",
+      true,
+      "424,992 ر.س"
+    ],
+    [
+      "dashboard charts rendered",
+      true,
+      "3 svgs"
+    ],
+    [
+      "analyst returns DB-backed answer",
+      true,
+      "انخفضت مبيعات أكتوبر 2026 بنسبة 22.2% لتصل إلى 424,992 ر.س مقابل 546,215 ر.س في سبتمبر 202"
+    ],
+    [
+      "SQL transparency panel",
+      true,
+      "SELECT substr(sale_date, 1, 7) AS month, SUM(total_amount) AS revenue, COUNT(*) "
+    ],
+    [
+      "reports list",
+      true,
+      "13 reports"
+    ],
+    [
+      "data catalogue",
+      true,
+      "sales 1,962سجل id product_id customer_id region_id quantity unit_price total_amo"
+    ],
+    [
+      "LTR direction applied",
+      true,
+      "dir=ltr"
+    ],
+    [
+      "English question",
+      true,
+      "Revenue fell 22.2% in Oct 2026 to 424,992 SAR versus 546,215 SAR in Sep 2026."
+    ]
+  ],
+  "consoleErrors": [],
+  "capturedAt": "2026-11-02T15:18:17.952Z"
+}

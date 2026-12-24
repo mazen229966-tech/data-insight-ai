@@ -1,0 +1,8 @@
+# DATA INSIGHT AI — Python backend dependencies
+# Python 3.10+ (tested on 3.13)
+fastapi==0.162.0
+uvicorn[standard]==0.54.0
+httpx==0.28.1
+python-multipart==0.0.33
+# Only needed when DATABASE_URL points to PostgreSQL (the SQLite demo needs nothing)
+psycopg2-binary==2.9.13

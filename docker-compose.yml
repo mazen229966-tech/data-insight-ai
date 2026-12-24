@@ -1,0 +1,88 @@
+# ==========================================================================
+# DATA INSIGHT AI — one-command local stack
+#
+#   cp .env.example .env          # add GEMINI_API_KEY (optional but recommended)
+#   docker compose up -d --build
+#
+#   API + web UI  → http://localhost:8000
+#   n8n           → http://localhost:5678   (admin / admin)
+#   PostgreSQL    → localhost:5432 (insight / insight)
+#
+# In this stack AGENT_MODE is set to "n8n", so every question from the browser
+# is executed by the n8n workflows (import them once — see docs/N8N_SETUP.md).
+# Set AGENT_MODE=local in .env to run the agents inside the Python backend.
+# ==========================================================================
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: dia-db
+    environment:
+      POSTGRES_DB: data_insight
+      POSTGRES_USER: insight
+      POSTGRES_PASSWORD: insight
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U insight -d data_insight"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # creates the schema, loads the demo dataset, then exits
+  db-init:
+    image: postgres:16-alpine
+    container_name: dia-db-init
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: insight
+    volumes:
+      - ./database:/database:ro
+    entrypoint: >
+      sh -c "psql -h db -U insight -d data_insight -v ON_ERROR_STOP=1 -f /database/01_schema_postgres.sql &&
+             psql -h db -U insight -d data_insight -v ON_ERROR_STOP=1 -f /database/02_seed.sql &&
+             echo 'database initialised'"
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: dia-api
+    depends_on:
+      db:
+        condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://insight:insight@db:5432/data_insight
+      AGENT_MODE: ${AGENT_MODE:-n8n}
+      N8N_WEBHOOK_URL: http://n8n:5678/webhook/data-insight/ask
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      CURRENCY: ${CURRENCY:-SAR}
+    ports:
+      - "8000:8000"
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: dia-n8n
+    environment:
+      N8N_BASIC_AUTH_ACTIVE: "true"
+      N8N_BASIC_AUTH_USER: admin
+      N8N_BASIC_AUTH_PASSWORD: admin
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_SECURE_COOKIE: "false"
+      GENERIC_TIMEZONE: Asia/Riyadh
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+volumes:
+  db_data:
+  n8n_data:

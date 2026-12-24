@@ -1,0 +1,326 @@
+{
+  "name": "DI-AI 03 · Analysis Agent",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "8d667bdf-ea87-5024-8708-0d5fc48e6043",
+      "name": "Receive Query Result",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Inputs: question, language, intent, anchor, previous, plan, bundle_json.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pure arithmetic on the rows returned by the Data Query Agent.\nconst ctx = $json;\nconst bundle = JSON.parse(ctx.bundle_json || '{}');\nconst anchor = ctx.anchor, previous = ctx.previous;\n\nconst sumBy = (rows, key) => rows.reduce((a, r) => a + Number(r[key] || 0), 0);\nconst monthTotals = bundle.month_totals || [];\nconst cur = monthTotals.find((m) => String(m.month).slice(0, 7) === anchor) || {};\nconst prev = monthTotals.find((m) => String(m.month).slice(0, 7) === previous) || {};\n\nconst revenue = Number(cur.revenue || 0), prevRevenue = Number(prev.revenue || 0);\nconst orders = Number(cur.orders || 0), prevOrders = Number(prev.orders || 0);\nconst aov = orders ? revenue / orders : 0;\nconst prevAov = prevOrders ? prevRevenue / prevOrders : 0;\n\nreturn [{ json: {\n  anchor, previous, bundle,\n  kpis: {\n    revenue, previous_revenue: prevRevenue,\n    change_amount: +(revenue - prevRevenue).toFixed(2),\n    change_pct: prevRevenue ? +(((revenue - prevRevenue) / prevRevenue) * 100).toFixed(1) : null,\n    orders, previous_orders: prevOrders, orders_change: orders - prevOrders,\n    avg_order_value: +aov.toFixed(2), previous_avg_order_value: +prevAov.toFixed(2),\n    aov_change_pct: prevAov ? +(((aov - prevAov) / prevAov) * 100).toFixed(1) : null,\n    units: Number(cur.units || 0)\n  }\n} }];"
+      },
+      "id": "9ea03868-709d-55a5-bc9c-346d4981986c",
+      "name": "Compute Period Totals & KPIs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Month-over-month comparison block returned inside the final payload.\nconst d = $json;\nconst k = d.kpis;\nconst revenue = k.revenue, prev = k.previous_revenue;\nlet trend = 'flat';\nif (prev) {\n  const pct = ((revenue - prev) / prev) * 100;\n  trend = pct > 1 ? 'up' : pct < -1 ? 'down' : 'flat';\n}\nreturn [{ json: { ...d, comparison: {\n  current_period: { month: d.anchor },\n  previous_period: { month: d.previous },\n  current_value: +revenue.toFixed(2),\n  previous_value: +prev.toFixed(2),\n  change_amount: +(revenue - prev).toFixed(2),\n  change_pct: k.change_pct,\n  trend\n} } }];"
+      },
+      "id": "603d4ef2-d79a-53ff-9042-0db277b27581",
+      "name": "Compare Periods (delta & share)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Which products explain the change? Contribution is expressed in riyals AND %.\nconst d = $json;\nconst rows = d.bundle.product_month || [];\nconst anchor = d.anchor, previous = d.previous;\nconst totalChange = Math.abs(d.kpis.change_amount) || 0;\nconst labels = {}, values = {};\nfor (const r of rows) {\n  const key = r.name_ar;\n  labels[key] = { ar: r.name_ar, en: r.name_en, category: r.category || '' };\n  values[key] = values[key] || {};\n  values[key][String(r.month).slice(0, 7)] = Number(r.revenue || 0);\n}\nconst movers = Object.keys(values).map((key) => {\n  const cur = values[key][anchor] || 0, prev = values[key][previous] || 0;\n  const delta = cur - prev;\n  return {\n    name_ar: labels[key].ar, name_en: labels[key].en, category: labels[key].category,\n    current: +cur.toFixed(2), previous: +prev.toFixed(2), delta: +delta.toFixed(2),\n    change_pct: prev ? +(((cur - prev) / prev) * 100).toFixed(1) : null,\n    impact_share: totalChange ? +((-delta / totalChange) * 100).toFixed(1) : null\n  };\n});\nmovers.sort((a, b) => a.delta - b.delta);\nreturn [{ json: { ...d, products: {\n  current: movers.slice().sort((a, b) => b.current - a.current),\n  decliners: movers.filter((m) => m.delta < 0),\n  growers: movers.slice().reverse().filter((m) => m.delta > 0)\n} } }];"
+      },
+      "id": "2ab4e2ad-ccf0-5071-bbf5-71bc306cea41",
+      "name": "Rank Product Contributions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Same logic as the product ranking, applied to regions.\nconst d = $json;\nconst rows = d.bundle.region_month || [];\nconst anchor = d.anchor, previous = d.previous;\nconst totalChange = Math.abs(d.kpis.change_amount) || 0;\nconst labels = {}, values = {};\nfor (const r of rows) {\n  const key = r.name_ar;\n  labels[key] = { ar: r.name_ar, en: r.name_en };\n  values[key] = values[key] || {};\n  values[key][String(r.month).slice(0, 7)] = Number(r.revenue || 0);\n}\nconst movers = Object.keys(values).map((key) => {\n  const cur = values[key][anchor] || 0, prev = values[key][previous] || 0;\n  const delta = cur - prev;\n  return {\n    name_ar: labels[key].ar, name_en: labels[key].en,\n    current: +cur.toFixed(2), previous: +prev.toFixed(2), delta: +delta.toFixed(2),\n    change_pct: prev ? +(((cur - prev) / prev) * 100).toFixed(1) : null,\n    impact_share: totalChange ? +((-delta / totalChange) * 100).toFixed(1) : null\n  };\n});\nmovers.sort((a, b) => a.delta - b.delta);\nreturn [{ json: { ...d, regions: {\n  current: movers.slice().sort((a, b) => b.current - a.current),\n  decliners: movers.filter((m) => m.delta < 0),\n  growers: movers.slice().reverse().filter((m) => m.delta > 0)\n} } }];"
+      },
+      "id": "61834092-28ee-564b-85f1-e82716b0decd",
+      "name": "Rank Region Contributions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Classic statistical anomaly detection on the daily revenue series.\nconst d = $json;\nconst series = (d.bundle.daily || [])\n  .map((r) => ({ day: String(r.day).slice(0, 10), revenue: Number(r.revenue || 0) }))\n  .sort((a, b) => (a.day < b.day ? -1 : 1));\n\nconst Z = 2.5, MIN_DAYS = 20;\nif (series.length < MIN_DAYS) {\n  return [{ json: { ...d, anomalies: { status: 'insufficient_data', anomalies: [], stats: {} } } }];\n}\nconst mean = series.reduce((a, r) => a + r.revenue, 0) / series.length;\nconst variance = series.reduce((a, r) => a + Math.pow(r.revenue - mean, 2), 0) / series.length;\nconst stdev = Math.sqrt(variance) || 1e-9;\n\nconst flagged = series.map((r) => {\n  const z = (r.revenue - mean) / stdev;\n  return { ...r, z };\n}).filter((r) => Math.abs(r.z) >= Z)\n  .sort((a, b) => Math.abs(b.z) - Math.abs(a.z))\n  .slice(0, 5)\n  .map((r) => ({\n    day: r.day, revenue: +r.revenue.toFixed(2), z_score: +r.z.toFixed(2),\n    direction: r.z > 0 ? 'spike' : 'drop',\n    deviation_pct: +(((r.revenue - mean) / mean) * 100).toFixed(1)\n  }));\n\nreturn [{ json: { ...d, anomalies: {\n  status: 'ok', method: `daily z-score, threshold |z| >= ${Z}`,\n  stats: { days: series.length, mean: +mean.toFixed(2), stdev: +stdev.toFixed(2),\n           window: `${series[0].day} .. ${series[series.length - 1].day}` },\n  anomalies: flagged\n} } }];"
+      },
+      "id": "d1f7195b-95ae-56da-9653-df3224b3fa84",
+      "name": "Detect Daily Anomalies (z-score)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "notes": "Detects unusual days without any LLM involvement.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 3,
+        "options": {}
+      },
+      "id": "1e120c92-779c-59fa-bf23-152cac694b80",
+      "name": "Merge Analytical Views",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        0
+      ],
+      "notes": "Collects the three analysis branches; each carries the full context.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Every finding carries the numbers it came from (evidence-based, no prose guesses).\n// the three merged branches each carry the full analysis context\nconst items = $input.all().map((i) => i.json);\nconst d = items.reduce((best, it) => (it.findings || it.products || it.regions) ? (it.anomalies ? it : best) : best, items[0]);\nconst k = d.kpis;\nconst findings = [];\nconst push = (code, severity, impact, ar, en, evidence) =>\n  findings.push({ code, severity, impact: +Number(impact || 0).toFixed(2), detail_ar: ar, detail_en: en, evidence });\n\nif (k.change_pct !== null) {\n  push('headline_change', k.change_amount < 0 ? 'decline' : 'growth', Math.abs(k.change_amount),\n    `تغيّرت المبيعات بنسبة ${k.change_pct}% مقارنة بالشهر السابق (${Math.round(k.previous_revenue).toLocaleString()} ← ${Math.round(k.revenue).toLocaleString()}).`,\n    `Revenue changed by ${k.change_pct}% versus the previous month (${Math.round(k.previous_revenue).toLocaleString()} → ${Math.round(k.revenue).toLocaleString()}).`,\n    'month_totals');\n}\nconst topDecliner = (d.products?.decliners || [])[0];\nif (topDecliner) {\n  push('top_product_decline', 'decline', Math.abs(topDecliner.delta),\n    `سجل «${topDecliner.name_ar}» أكبر تراجع: ${Math.round(topDecliner.delta).toLocaleString()} (${topDecliner.change_pct}%).`,\n    `'${topDecliner.name_en}' was the largest decliner: ${Math.round(topDecliner.delta).toLocaleString()} (${topDecliner.change_pct}%).`,\n    'product_month');\n}\nconst topGrower = (d.products?.growers || [])[0];\nif (topGrower) {\n  push('top_product_growth', 'growth', Math.abs(topGrower.delta),\n    `في المقابل نما «${topGrower.name_ar}» بمقدار ${Math.round(topGrower.delta).toLocaleString()} (${topGrower.change_pct}%).`,\n    `By contrast, '${topGrower.name_en}' grew by ${Math.round(topGrower.delta).toLocaleString()} (${topGrower.change_pct}%).`,\n    'product_month');\n}\nconst worstRegion = (d.regions?.decliners || [])[0];\nif (worstRegion) {\n  push('worst_region', 'decline', Math.abs(worstRegion.delta),\n    `«${worstRegion.name_ar}» ساهمت في جزء كبير من التغير: ${Math.round(worstRegion.delta).toLocaleString()} (${worstRegion.change_pct}%).`,\n    `'${worstRegion.name_en}' contributed a large part of the change: ${Math.round(worstRegion.delta).toLocaleString()} (${worstRegion.change_pct}%).`,\n    'region_month');\n}\nfor (const a of (d.anomalies?.anomalies || []).slice(0, 2)) {\n  push('anomaly_day', 'anomaly', Math.abs(a.revenue - (d.anomalies.stats?.mean || 0)),\n    `يوم ${a.day} سجل ${a.direction === 'spike' ? 'قفزة غير طبيعية' : 'انخفاضًا غير طبيعي'} في المبيعات: ${Math.round(a.revenue).toLocaleString()} (z = ${a.z_score}).`,\n    `${a.day} shows an unusual ${a.direction} in revenue: ${Math.round(a.revenue).toLocaleString()} (z = ${a.z_score}).`,\n    'daily');\n}\nfindings.sort((a, b) => b.impact - a.impact);\nreturn [{ json: { ...d, findings } }];"
+      },
+      "id": "9a15724b-f4f8-5b72-b248-7d36cb76b8f2",
+      "name": "Prioritise Findings by Impact",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "8b63e9e5-eff6-5b51-9d1e-32cca8ffa502",
+              "leftValue": "={{ $json.findings.length > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "75605d6b-8a3f-5fe5-a63b-82a54a1e914c",
+      "name": "Material Findings?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Actions derived from the findings — no invented numbers, no forecasts.\nconst d = $json;\nconst recs = [];\nconst p = (d.products?.decliners || [])[0];\nif (p) recs.push({ ar: `مراجعة أسباب تراجع «${p.name_ar}» (${p.change_pct}%) خلال ${d.anchor}: الأسعار، المخزون، وفريق البيع.`,\n                   en: `Review why '${p.name_en}' fell (${p.change_pct}%) in ${d.anchor}: pricing, stock and sales coverage.` });\nconst r = (d.regions?.decliners || [])[0];\nif (r) recs.push({ ar: `طلب تقرير مفصّل عن «${r.name_ar}» لمعرفة ما إذا كان التراجع مرتبطًا بعميل أو منتج واحد.`,\n                   en: `Request a detailed breakdown for '${r.name_en}' to see whether the drop is driven by one customer or product.` });\nconst a = (d.anomalies?.anomalies || [])[0];\nif (a) recs.push({ ar: `التحقق من يوم ${a.day}: هل الشذوذ ناتج عن صفقة كبيرة أم خطأ في تسجيل الطلبات؟`,\n                   en: `Verify ${a.day}: is the outlier a large deal or an order-recording error?` });\nif (d.kpis.change_pct !== null && d.kpis.change_pct < -5) {\n  recs.push({ ar: 'إعادة توزيع هدف الشهر القادم على المناطق والمنتجات النامية لتعويض الانخفاض.',\n              en: \"Re-allocate next month's target to growing regions and products to offset the decline.\" });\n}\nif (!recs.length) recs.push({ ar: 'لا توجد إجراءات عاجلة؛ يُنصح بمتابعة المؤشرات أسبوعيًا.',\n                              en: 'No urgent action; continue monitoring the KPIs weekly.' });\nreturn [{ json: { ...d, recommendations: recs.slice(0, 4) } }];"
+      },
+      "id": "24045dbf-48e6-59ea-b7e0-4faa225b26c5",
+      "name": "Build Recommendations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Structural validation before handing over to the Reporting Agent.\nconst d = $json;\nconst problems = [];\nif (!d.kpis || typeof d.kpis.revenue !== 'number') problems.push('missing kpis.revenue');\nif (!Array.isArray(d.findings)) problems.push('missing findings');\nif (!Array.isArray(d.recommendations)) problems.push('missing recommendations');\nconst trend = (d.bundle.monthly_series || []).map((r) => ({\n  month: String(r.month).slice(0, 7), revenue: Number(r.revenue || 0), orders: Number(r.orders || 0)\n}));\nreturn [{ json: {\n  ...d, trend,\n  valid: problems.length === 0 && d.kpis.revenue > 0,\n  validation_problems: problems,\n  status: d.kpis.revenue > 0 ? 'ok' : 'empty',\n  agent: 'analysis'\n} }];"
+      },
+      "id": "8d1bac10-277a-51c7-8376-05fcc25f1a7f",
+      "name": "Validate Analysis Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// No material change: still a valid answer, explicitly labelled as such.\nconst d = $json;\nreturn [{ json: {\n  ...d,\n  findings: [{ code: 'no_signal', severity: 'level', impact: 0,\n    detail_ar: 'لا توجد تغيرات جوهرية في الفترة المطلوبة.',\n    detail_en: 'No material change was detected for the requested period.',\n    evidence: 'month_totals' }],\n  recommendations: [{ ar: 'متابعة المؤشرات أسبوعيًا؛ لا يوجد انحراف يستدعي تدخلًا.',\n                      en: 'Keep monitoring weekly; no deviation requires action.' }],\n  valid: true, status: 'ok', agent: 'analysis', validation_problems: []\n} }];"
+      },
+      "id": "a528f4f1-8fe3-53ba-99a0-573599e9780c",
+      "name": "Fallback Low-Evidence Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Receive Query Result": {
+      "main": [
+        [
+          {
+            "node": "Compute Period Totals & KPIs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Period Totals & KPIs": {
+      "main": [
+        [
+          {
+            "node": "Compare Periods (delta & share)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare Periods (delta & share)": {
+      "main": [
+        [
+          {
+            "node": "Rank Product Contributions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Rank Region Contributions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Detect Daily Anomalies (z-score)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rank Product Contributions": {
+      "main": [
+        [
+          {
+            "node": "Merge Analytical Views",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rank Region Contributions": {
+      "main": [
+        [
+          {
+            "node": "Merge Analytical Views",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Detect Daily Anomalies (z-score)": {
+      "main": [
+        [
+          {
+            "node": "Merge Analytical Views",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Merge Analytical Views": {
+      "main": [
+        [
+          {
+            "node": "Prioritise Findings by Impact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prioritise Findings by Impact": {
+      "main": [
+        [
+          {
+            "node": "Material Findings?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Material Findings?": {
+      "main": [
+        [
+          {
+            "node": "Build Recommendations",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fallback Low-Evidence Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Recommendations": {
+      "main": [
+        [
+          {
+            "node": "Validate Analysis Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "versionId": "2c8ba3fb-51b3-5bc9-a4d3-e6cb9eeebc69",
+  "meta": {
+    "instanceId": "data-insight-ai"
+  },
+  "tags": []
+}

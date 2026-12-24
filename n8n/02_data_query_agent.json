@@ -1,0 +1,566 @@
+{
+  "name": "DI-AI 02 · Data Query Agent",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "78bbc7d7-1803-5329-a3e3-0f080a5341ac",
+      "name": "Receive Analysis Request",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Inputs: question, language, intent, anchor, previous, plan, scan.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT table_name, column_name, data_type\nFROM information_schema.columns\nWHERE table_schema = 'public'\n  AND table_name IN ('sales','products','regions','customers')\nORDER BY table_name, ordinal_position;",
+        "options": {}
+      },
+      "id": "10f498e0-7faa-51e2-97ee-516ef6e14333",
+      "name": "Inspect Database Schema",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "The agent reads the live schema — columns are never hard-coded in the prompt.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn the information_schema rows into a compact schema description.\nconst rows = $input.all().map((i) => i.json);\nconst ctx = $('Receive Analysis Request').first().json;\nconst tables = {};\nfor (const r of rows) {\n  tables[r.table_name] = tables[r.table_name] || [];\n  tables[r.table_name].push(`${r.column_name} ${r.data_type}`);\n}\nconst schema = Object.keys(tables).map((t) => `- ${t}(${tables[t].join(', ')})`).join('\\n');\n\nconst prompt = `You are the DATA QUERY AGENT of a business intelligence system.\nWrite ONE read-only PostgreSQL statement that answers the manager's question.\n\nSchema (authoritative — never invent columns):\n${schema}\n\nPeriod convention: latest month with data = ${ctx.anchor}, previous month = ${ctx.previous}.\nRepresent months with: substr(cast(sale_date as text), 1, 7)\nUse sales.total_amount as revenue and only order_status = 'completed'.\n\nHard rules: SELECT or WITH...SELECT only, single statement, no semicolon,\nno DML/DDL, always aggregate or add LIMIT (max 500 rows).\n\nIntent: ${ctx.intent}\nQuestion: \"${String(ctx.question).replace(/\"/g, \"'\")}\"\n\nReturn JSON: {\"sql\":\"<statement>\",\"explanation_en\":\"...\",\"explanation_ar\":\"...\"}`;\n\nreturn [{ json: { prompt, body: { contents: [{ role: 'user', parts: [{ text: prompt }] }],\n  generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 1024 } } } }];"
+      },
+      "id": "8aae0f53-96a3-56a7-9915-f5646422afdb",
+      "name": "Build Schema-Aware SQL Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.GEMINI_MODEL || 'gemini-2.5-flash' }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 45000,
+          "retry": {
+            "retry": {
+              "maxTries": 2,
+              "waitBetweenTries": 1200
+            }
+          }
+        }
+      },
+      "id": "56d1065c-8d4d-58d1-9fdd-0c27083d3456",
+      "name": "Gemini - Generate SQL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GEMINI_API_KEY_CRED_ID",
+          "name": "Gemini API Key (x-goog-api-key)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $json.candidates?.[0]?.content?.parts?.[0]?.text || '';\nconst match = String(raw).match(/\\{[\\s\\S]*\\}/);\nif (!match) return [{ json: { generated: false, reason: 'NO_JSON' } }];\ntry {\n  const data = JSON.parse(match[0]);\n  const sql = String(data.sql || '').trim();\n  if (!sql) return [{ json: { generated: false, reason: 'EMPTY_SQL' } }];\n  return [{ json: { generated: true, sql, explanation_en: data.explanation_en || '',\n                    explanation_ar: data.explanation_ar || '', sql_source: 'gemini' } }];\n} catch (e) {\n  return [{ json: { generated: false, reason: 'BAD_JSON' } }];\n}"
+      },
+      "id": "15e9668f-b9ea-5b2d-b359-e0254e92fc9c",
+      "name": "Parse Generated SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "22a9d79f-21fb-542c-9120-3908670d1b37",
+              "leftValue": "={{ $json.generated }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4e9206ad-b602-5f79-8260-feb46b91a1ad",
+      "name": "SQL Generated?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deterministic SQL per intent — the demo never depends on the LLM being up.\nconst ctx = $('Receive Analysis Request').first().json;\nconst month = (col) => `substr(cast(${col} as text), 1, 7)`;\nconst anchor = ctx.anchor, previous = ctx.previous;\nconst totals = `SELECT ${month('sale_date')} AS month, SUM(total_amount) AS revenue,\n       COUNT(*) AS orders, AVG(total_amount) AS avg_order_value\nFROM sales WHERE order_status = 'completed'\n  AND ${month('sale_date')} IN ('${previous}', '${anchor}')\nGROUP BY ${month('sale_date')} ORDER BY month`;\nconst topProducts = `SELECT p.name_ar, p.name_en, p.category, SUM(s.total_amount) AS revenue,\n       SUM(s.quantity) AS units, COUNT(*) AS orders\nFROM sales s JOIN products p ON p.id = s.product_id\nWHERE s.order_status = 'completed' AND ${month('s.sale_date')} = '${anchor}'\nGROUP BY p.name_ar, p.name_en, p.category ORDER BY revenue DESC LIMIT 5`;\nconst regions = `SELECT r.name_ar, r.name_en, SUM(s.total_amount) AS revenue, COUNT(*) AS orders\nFROM sales s JOIN regions r ON r.id = s.region_id\nWHERE s.order_status = 'completed' AND ${month('s.sale_date')} = '${anchor}'\nGROUP BY r.name_ar, r.name_en ORDER BY revenue DESC`;\nconst daily = `SELECT sale_date AS day, SUM(total_amount) AS revenue, COUNT(*) AS orders\nFROM sales WHERE order_status = 'completed'\nGROUP BY sale_date ORDER BY sale_date DESC LIMIT 90`;\nconst trend = `SELECT ${month('sale_date')} AS month, SUM(total_amount) AS revenue, COUNT(*) AS orders\nFROM sales WHERE order_status = 'completed'\nGROUP BY ${month('sale_date')} ORDER BY month`;\n\nconst byIntent = { monthly_total: totals, period_comparison: totals, decline_analysis: totals,\n                   top_products: topProducts, region_performance: regions,\n                   anomalies: daily, sales_trend: trend };\nconst sql = byIntent[ctx.intent] || totals;\nreturn [{ json: { generated: true, sql, sql_source: 'template',\n  explanation_en: 'Deterministic query built from the declared schema.',\n  explanation_ar: 'استعلام قياسي مبني على مخطط قاعدة البيانات.' } }];"
+      },
+      "id": "48a6da0a-7452-539e-b4d9-2fad220fb895",
+      "name": "Template SQL Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "options": {}
+      },
+      "id": "d7b76b1d-9529-5600-8266-a2121a33fb6f",
+      "name": "Merge SQL Sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1540,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Same guard as backend/sql_guard.py: read-only, single statement, allow-listed tables.\nlet sql = String($json.sql || '').trim().replace(/;\\s*$/, '');\nconst strip = sql.replace(/--[^\\n]*/g, ' ')\n                 .replace(/\\/\\*[\\s\\S]*?\\*\\//g, ' ')\n                 .replace(/'(?:[^']|'')*'/g, \" '' \")\n                 .toLowerCase()\n                 .replace(/\\s+/g, ' ')\n                 .trim();\n\nconst forbidden = ['insert','update','delete','drop','alter','truncate','create','grant','revoke',\n  'copy','vacuum','attach','detach','pragma','call','do','merge','execute','commit','rollback',\n  'begin','set','into','pg_sleep'];\nconst allowedTables = ['sales','products','regions','customers','v_monthly_sales',\n  'v_product_sales','v_region_sales','reports','query_logs','information_schema'];\n\nconst problems = [];\nif (/--|\\/\\*/.test(sql)) problems.push('SQL comments are not allowed.');\nif (!/^(select|with)\\b/.test(strip)) problems.push('Only SELECT / WITH ... SELECT is allowed.');\nif (strip.includes(';')) problems.push('Stacked statements are not allowed.');\nfor (const word of forbidden) {\n  if (new RegExp(`\\\\b${word}\\\\b`).test(strip)) problems.push('Forbidden keyword: ' + word.toUpperCase());\n}\nconst referenced = [...strip.matchAll(/\\b(?:from|join)\\s+([a-z_][a-z0-9_]*)/g)].map((m) => m[1]);\nfor (const t of referenced) {\n  if (!allowedTables.includes(t)) problems.push('Table not allow-listed: ' + t);\n}\nif (!referenced.length) problems.push('No known table referenced.');\nif (!/\\blimit\\b/.test(strip)) sql = `${sql}\\nLIMIT 5000`;\n\nreturn [{ json: {\n  sql, safe: problems.length === 0, problems,\n  sql_source: $json.sql_source || 'gemini',\n  explanation_en: $json.explanation_en || '', explanation_ar: $json.explanation_ar || ''\n} }];"
+      },
+      "id": "70512123-147d-5525-9e86-c67666e7462c",
+      "name": "Validate SQL (Read-Only Guard)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        80
+      ],
+      "notes": "A generated statement never reaches the database without passing this guard.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "3aea6e63-f7f1-5d35-96e3-66dd665b88b4",
+              "leftValue": "={{ $json.safe }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "306e7e84-600e-5d6b-9d78-788cd7e96690",
+      "name": "SQL Safe?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      },
+      "id": "8e768d4b-5c9b-50e9-8b78-0bd3afe6c851",
+      "name": "Execute Analytical Query",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2200,
+        -40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "Read-only PostgreSQL role; the guard already approved this statement.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// PostgreSQL returns numeric columns as strings (bigint/numeric) — normalise them.\nconst rows = $input.all().map((i) => i.json);\nconst numeric = (v) => {\n  if (v === null || v === undefined || v === '') return v;\n  const n = Number(v);\n  return Number.isFinite(n) && String(v).trim() !== '' ? n : v;\n};\nconst clean = rows.map((row) => {\n  const out = {};\n  for (const [k, v] of Object.entries(row)) out[k] = numeric(v);\n  return out;\n});\nreturn [{ json: { rows: clean, row_count: clean.length } }];"
+      },
+      "id": "1f4b2b14-49d9-5376-9cb0-e6675cfa058d",
+      "name": "Normalize Result Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT substr(cast(sale_date as text), 1, 7) AS month,\n       SUM(total_amount) AS revenue,\n       COUNT(*)          AS orders,\n       AVG(total_amount) AS avg_order_value,\n       SUM(quantity)     AS units\nFROM sales\nWHERE order_status = 'completed'\n  AND substr(cast(sale_date as text), 1, 7) IN (\n    '{{ $('Receive Analysis Request').first().json.previous }}',\n    '{{ $('Receive Analysis Request').first().json.anchor }}')\nGROUP BY substr(cast(sale_date as text), 1, 7)\nORDER BY month;",
+        "options": {}
+      },
+      "id": "41f61483-5dec-5556-b2f3-ffddebecc2f3",
+      "name": "Fetch Comparison Baseline",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2640,
+        -40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "Both periods aggregated in one statement (baseline for every delta).",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT substr(cast(s.sale_date as text), 1, 7) AS month, 'product' AS dimension,\n       p.name_ar, p.name_en, p.category, SUM(s.total_amount) AS revenue,\n       SUM(s.quantity) AS units, COUNT(*) AS orders\nFROM sales s JOIN products p ON p.id = s.product_id\nWHERE s.order_status = 'completed'\n  AND substr(cast(s.sale_date as text), 1, 7) IN (\n    '{{ $('Receive Analysis Request').first().json.previous }}',\n    '{{ $('Receive Analysis Request').first().json.anchor }}')\nGROUP BY 1, 2, 3, 4, 5\nUNION ALL\nSELECT substr(cast(s.sale_date as text), 1, 7) AS month, 'region' AS dimension,\n       r.name_ar, r.name_en, '' AS category, SUM(s.total_amount) AS revenue,\n       SUM(s.quantity) AS units, COUNT(*) AS orders\nFROM sales s JOIN regions r ON r.id = s.region_id\nWHERE s.order_status = 'completed'\n  AND substr(cast(s.sale_date as text), 1, 7) IN (\n    '{{ $('Receive Analysis Request').first().json.previous }}',\n    '{{ $('Receive Analysis Request').first().json.anchor }}')\nGROUP BY 1, 2, 3, 4, 5\nORDER BY dimension, revenue DESC;",
+        "options": {}
+      },
+      "id": "571e4d83-f410-5282-84e0-a4067820d388",
+      "name": "Fetch Dimension Breakdown",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2860,
+        -40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "Products and regions for both months in a single result set.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT sale_date::text AS day, SUM(total_amount) AS revenue, COUNT(*) AS orders\nFROM sales\nWHERE order_status = 'completed'\nGROUP BY sale_date\nORDER BY sale_date DESC\nLIMIT 90;",
+        "options": {}
+      },
+      "id": "901e6e55-1e5d-5af3-907c-88339488b70a",
+      "name": "Fetch Daily Series",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3080,
+        -40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "Feeds the z-score anomaly detector (90-day window).",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT substr(cast(sale_date as text), 1, 7) AS month,\n       SUM(total_amount) AS revenue,\n       COUNT(*)          AS orders\nFROM sales\nWHERE order_status = 'completed'\nGROUP BY substr(cast(sale_date as text), 1, 7)\nORDER BY month;",
+        "options": {}
+      },
+      "id": "7c4d642a-2941-589d-8252-57e9be89bda7",
+      "name": "Fetch Monthly Trend",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3300,
+        -40
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "Full monthly history — powers the trend chart and the long-term view.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Assemble the structured JSON contract consumed by the Analysis Agent.\nconst ctx = $('Receive Analysis Request').first().json;\nconst primary = $('Normalize Result Rows').first().json;\nconst baseline = $('Fetch Comparison Baseline').all().map((i) => i.json);\nconst dimensions = $('Fetch Dimension Breakdown').all().map((i) => i.json);\nconst daily = $('Fetch Daily Series').all().map((i) => i.json);\nconst monthlySeries = $('Fetch Monthly Trend').all().map((i) => i.json);\nconst guard = $('Validate SQL (Read-Only Guard)').first().json;\n\nconst bundle = {\n  primary: { rows: primary.rows, row_count: primary.row_count },\n  month_totals: baseline,\n  product_month: dimensions.filter((d) => d.dimension === 'product'),\n  region_month: dimensions.filter((d) => d.dimension === 'region'),\n  daily,\n  monthly_series: monthlySeries\n};\nconst totalRows = primary.row_count + baseline.length + dimensions.length + daily.length + monthlySeries.length;\n\nreturn [{ json: {\n  agent: 'data_query',\n  status: 'ok',\n  bundle,\n  row_count: totalRows,\n  errors: [],\n  data_source: {\n    database: 'PostgreSQL',\n    tables: ['sales', 'products', 'regions', 'customers'],\n    row_count: totalRows,\n    primary_sql: guard.sql,\n    sql_generated_by: guard.sql_source,\n    explanation_ar: guard.explanation_ar,\n    explanation_en: guard.explanation_en,\n    period: { anchor: ctx.anchor, previous: ctx.previous }\n  },\n  executed: [\n    { label: 'primary', sql: guard.sql, rows: primary.row_count, ok: true },\n    { label: 'month_totals', sql: 'Aggregated both periods', rows: baseline.length, ok: true },\n    { label: 'product_month + region_month', sql: 'Dimension breakdown (UNION ALL)', rows: dimensions.length, ok: true },\n    { label: 'daily', sql: '90-day daily series', rows: daily.length, ok: true },\n    { label: 'monthly_series', sql: 'Full monthly history', rows: monthlySeries.length, ok: true }\n  ]\n} }];"
+      },
+      "id": "106f250a-fc6c-56a5-a043-22162129d4fe",
+      "name": "Build Query Agent Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        -40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The guard blocked the statement: report it, never execute it.\nconst ctx = $('Receive Analysis Request').first().json;\nconst guard = $('Validate SQL (Read-Only Guard)').first().json;\nreturn [{ json: {\n  agent: 'data_query',\n  status: 'rejected',\n  rejected: true,\n  rejection_reason: (guard.problems || []).join(' '),\n  rejected_sql: guard.sql,\n  bundle: { primary: { rows: [], row_count: 0 }, month_totals: [], product_month: [],\n            region_month: [], daily: [], monthly_series: [] },\n  row_count: 0,\n  errors: guard.problems || [],\n  data_source: { database: 'PostgreSQL', primary_sql: guard.sql, sql_generated_by: guard.sql_source,\n                 period: { anchor: ctx.anchor, previous: ctx.previous } },\n  executed: []\n} }];"
+      },
+      "id": "509a13ee-a7a4-5bfc-a6df-a47b357a7435",
+      "name": "Build SQL Rejection Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        240
+      ],
+      "notes": "Unsafe SQL terminates here with an explicit reason.",
+      "notesInFlow": false
+    }
+  ],
+  "connections": {
+    "Receive Analysis Request": {
+      "main": [
+        [
+          {
+            "node": "Inspect Database Schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inspect Database Schema": {
+      "main": [
+        [
+          {
+            "node": "Build Schema-Aware SQL Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Schema-Aware SQL Prompt": {
+      "main": [
+        [
+          {
+            "node": "Gemini - Generate SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini - Generate SQL": {
+      "main": [
+        [
+          {
+            "node": "Parse Generated SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Generated SQL": {
+      "main": [
+        [
+          {
+            "node": "SQL Generated?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SQL Generated?": {
+      "main": [
+        [
+          {
+            "node": "Merge SQL Sources",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Template SQL Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Template SQL Fallback": {
+      "main": [
+        [
+          {
+            "node": "Merge SQL Sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge SQL Sources": {
+      "main": [
+        [
+          {
+            "node": "Validate SQL (Read-Only Guard)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate SQL (Read-Only Guard)": {
+      "main": [
+        [
+          {
+            "node": "SQL Safe?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SQL Safe?": {
+      "main": [
+        [
+          {
+            "node": "Execute Analytical Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build SQL Rejection Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Analytical Query": {
+      "main": [
+        [
+          {
+            "node": "Normalize Result Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Result Rows": {
+      "main": [
+        [
+          {
+            "node": "Fetch Comparison Baseline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Comparison Baseline": {
+      "main": [
+        [
+          {
+            "node": "Fetch Dimension Breakdown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Dimension Breakdown": {
+      "main": [
+        [
+          {
+            "node": "Fetch Daily Series",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Daily Series": {
+      "main": [
+        [
+          {
+            "node": "Fetch Monthly Trend",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Monthly Trend": {
+      "main": [
+        [
+          {
+            "node": "Build Query Agent Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "versionId": "78a9d8a5-a0cb-5cf4-847c-7e392c67f4a4",
+  "meta": {
+    "instanceId": "data-insight-ai"
+  },
+  "tags": []
+}

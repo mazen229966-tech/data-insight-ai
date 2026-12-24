@@ -1,0 +1,353 @@
+{
+  "name": "DI-AI 04 · Reporting Agent",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "48704936-0dd0-5dd1-ad05-b06c587ad077",
+      "name": "Receive Analysis",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Inputs: question, language, intent, analysis_json, query_meta_json.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Chart-ready JSON: the frontend renders it directly (no client-side reshaping).\nconst ctx = $json;\nconst a = JSON.parse(ctx.analysis_json || '{}');\nconst meta = JSON.parse(ctx.query_meta_json || '{}');\nconst lang = ctx.language || 'ar';\nconst AR = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];\nconst EN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];\nconst label = (m) => { const y = String(m).slice(0,4), i = Number(String(m).slice(5,7)) - 1;\n  return { ar: `${AR[i]} ${y}`, en: `${EN[i]} ${y}` }; };\n\nconst trend = (a.trend || []).slice(-12);\nconst charts = [];\n\nif (['decline_analysis','period_comparison','region_performance','anomalies'].includes(ctx.intent)) {\n  const regions = (a.regions?.current || []).slice(0, 6);\n  if (regions.length) charts.push({\n    id: 'region_compare', type: 'bar', title_ar: 'المبيعات حسب المنطقة', title_en: 'Sales by region',\n    categories: regions.map((r) => ({ ar: r.name_ar, en: r.name_en })),\n    series: [\n      { name_ar: label(a.previous).ar, name_en: label(a.previous).en, data: regions.map((r) => r.previous) },\n      { name_ar: label(a.anchor).ar, name_en: label(a.anchor).en, data: regions.map((r) => r.current) }\n    ], unit: 'SAR', value_format: 'currency'\n  });\n}\nif (ctx.intent === 'top_products') {\n  const products = (a.products?.current || []).slice(0, 8);\n  if (products.length) charts.push({\n    id: 'product_share', type: 'donut', title_ar: 'توزيع الإيرادات على المنتجات',\n    title_en: 'Revenue share by product',\n    categories: products.map((p) => ({ ar: p.name_ar, en: p.name_en })),\n    series: [{ name_ar: 'الإيرادات', name_en: 'Revenue', data: products.map((p) => p.current) }],\n    unit: 'SAR', value_format: 'currency'\n  });\n}\nif (ctx.intent === 'decline_analysis') {\n  const products = (a.products?.current || []).slice(0, 6);\n  if (products.length) charts.push({\n    id: 'product_delta', type: 'bar', title_ar: 'التغير في مبيعات المنتجات',\n    title_en: 'Product sales change',\n    categories: products.map((p) => ({ ar: p.name_ar, en: p.name_en })),\n    series: [{ name_ar: 'صافي التغير', name_en: 'Net change', data: products.map((p) => p.delta), color: 'delta' }],\n    unit: 'SAR', value_format: 'currency'\n  });\n}\nif (trend.length >= 2) charts.push({\n  id: 'revenue_trend', type: 'line', title_ar: 'أداء المبيعات الشهري', title_en: 'Monthly sales performance',\n  categories: trend.map((t) => label(t.month)),\n  series: [{ name_ar: 'الإيرادات', name_en: 'Revenue', data: trend.map((t) => t.revenue) }],\n  unit: 'SAR', value_format: 'currency'\n});\n\nreturn [{ json: { ...ctx, analysis: a, meta, lang, charts: charts.slice(0, 3) } }];"
+      },
+      "id": "5eccd0b9-06b4-5e62-a5f3-87e28f06842e",
+      "name": "Build Chart Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Constrained prompt: the model may only use the computed facts.\nconst d = $json;\nconst a = d.analysis, k = a.kpis || {};\nconst facts = {\n  question: d.question, intent: d.intent, period: { anchor: a.anchor, previous: a.previous },\n  revenue: k.revenue, previous_revenue: k.previous_revenue, change_pct: k.change_pct,\n  orders: k.orders, avg_order_value: k.avg_order_value,\n  top_decliner: (a.products?.decliners || [])[0] || null,\n  top_grower: (a.products?.growers || [])[0] || null,\n  worst_region: (a.regions?.decliners || [])[0] || null,\n  anomalies: (a.anomalies?.anomalies || []).slice(0, 2),\n  findings: (a.findings || []).map((f) => f.detail_en)\n};\nconst prompt = `You are the REPORTING AGENT of a business intelligence platform.\nWrite the final executive explanation, in Arabic and in English, using ONLY these facts.\nNever introduce a number that is not present. Maximum three sentences each.\nDo not mention SQL, agents, JSON or the database.\n\nFACTS:\n${JSON.stringify(facts, null, 2)}\n\nReturn JSON: {\"summary_ar\":\"...\",\"summary_en\":\"...\"}`;\nreturn [{ json: { ...d, prompt, body: { contents: [{ role: 'user', parts: [{ text: prompt }] }],\n  generationConfig: { temperature: 0.35, responseMimeType: 'application/json', maxOutputTokens: 700 } } } }];"
+      },
+      "id": "4a66acc0-4c93-527e-a479-6bd384421e57",
+      "name": "Build Narrative Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.GEMINI_MODEL || 'gemini-2.5-flash' }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 45000,
+          "retry": {
+            "retry": {
+              "maxTries": 2,
+              "waitBetweenTries": 1200
+            }
+          }
+        }
+      },
+      "id": "8b38e6ee-24ef-5886-8bdf-5572ea05244e",
+      "name": "Gemini - Write Narrative",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GEMINI_API_KEY_CRED_ID",
+          "name": "Gemini API Key (x-goog-api-key)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $json.candidates?.[0]?.content?.parts?.[0]?.text || '';\nconst match = String(raw).match(/\\{[\\s\\S]*\\}/);\nif (!match) return [{ json: { narrative_valid: false } }];\ntry {\n  const data = JSON.parse(match[0]);\n  return [{ json: {\n    narrative_valid: !!(data.summary_ar && data.summary_en),\n    summary_ar: data.summary_ar || '', summary_en: data.summary_en || '', narrative_source: 'gemini'\n  } }];\n} catch (e) {\n  return [{ json: { narrative_valid: false } }];\n}"
+      },
+      "id": "2d1beed0-bd6e-562b-8e79-87ebbf323462",
+      "name": "Parse Narrative JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "9c67f5a9-9c35-5d0b-b9ce-519e725a5332",
+              "leftValue": "={{ $json.narrative_valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "64832efb-c786-51ed-a249-af98f5bf27e3",
+      "name": "Narrative Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fallback narrative assembled from the findings (still number-accurate).\nconst findings = (a) => (a.findings || []).slice(0, 3);\nconst ctx = $('Build Chart Data').first().json;\nconst a = ctx.analysis;\nreturn [{ json: {\n  narrative_valid: true,\n  summary_ar: findings(a).map((f) => f.detail_ar).join(' '),\n  summary_en: findings(a).map((f) => f.detail_en).join(' '),\n  narrative_source: 'template'\n} }];"
+      },
+      "id": "40c1779e-604c-52cf-b59a-b248673e83ec",
+      "name": "Template Narrative Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "options": {}
+      },
+      "id": "8faddcf9-9eb1-5a5f-bca6-b168bacc7e27",
+      "name": "Merge Narrative",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1540,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Final response contract (§9 of the specification) — exactly what the UI consumes.\nconst ctx = $('Build Chart Data').first().json;\nconst narrative = $input.first().json;\nconst a = ctx.analysis, k = a.kpis || {};\nconst meta = ctx.meta || {};\nconst AR = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];\nconst EN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];\nconst label = (m) => { const y = String(m).slice(0,4), i = Number(String(m).slice(5,7)) - 1;\n  return { ar: `${AR[i]} ${y}`, en: `${EN[i]} ${y}` }; };\nconst money = (v) => Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 0 });\n\nconst shortAr = k.change_pct === null\n  ? `إجمالي مبيعات ${label(a.anchor).ar}: ${money(k.revenue)} ر.س عبر ${k.orders} طلبًا.`\n  : `${k.change_pct < 0 ? 'انخفضت' : 'ارتفعت'} مبيعات ${label(a.anchor).ar} بنسبة ${Math.abs(k.change_pct)}% لتصل إلى ${money(k.revenue)} ر.س مقابل ${money(k.previous_revenue)} ر.س في ${label(a.previous).ar}.`;\nconst shortEn = k.change_pct === null\n  ? `Total sales for ${label(a.anchor).en}: ${money(k.revenue)} SAR across ${k.orders} orders.`\n  : `Revenue ${k.change_pct < 0 ? 'fell' : 'grew'} ${Math.abs(k.change_pct)}% in ${label(a.anchor).en} to ${money(k.revenue)} SAR versus ${money(k.previous_revenue)} SAR in ${label(a.previous).en}.`;\n\nconst table = (a.products?.current || a.regions?.current || []).map((r) => ({\n  name_ar: r.name_ar, name_en: r.name_en, current: r.current, previous: r.previous,\n  delta: r.delta, change_pct: r.change_pct\n}));\n\nconst report = {\n  status: 'success', source: 'n8n', question: ctx.question, language: ctx.language,\n  intent: { name: ctx.intent, confidence: Number(ctx.confidence) || 0.8, method: ctx.method || 'gemini' },\n  answer: {\n    title_ar: 'تحليل بيانات المبيعات — ' + label(a.anchor).ar,\n    title_en: 'Sales analysis — ' + label(a.anchor).en,\n    short_ar: shortAr, short_en: shortEn,\n    summary_ar: narrative.summary_ar, summary_en: narrative.summary_en,\n    narrative_source: narrative.narrative_source\n  },\n  key_metrics: [\n    { key: 'revenue', label_ar: 'إجمالي المبيعات', label_en: 'Total sales', value: k.revenue, format: 'currency', delta_pct: k.change_pct },\n    { key: 'orders', label_ar: 'عدد الطلبات', label_en: 'Orders', value: k.orders, format: 'integer', delta_pct: null },\n    { key: 'avg_order_value', label_ar: 'متوسط قيمة الطلب', label_en: 'Average order value', value: k.avg_order_value, format: 'currency', delta_pct: k.aov_change_pct },\n    { key: 'change_amount', label_ar: 'صافي التغير', label_en: 'Net change', value: k.change_amount, format: 'currency_signed', delta_pct: null }\n  ],\n  comparison: { current_period: { month: a.anchor, ...label(a.anchor) },\n                previous_period: { month: a.previous, ...label(a.previous) },\n                current_value: k.revenue, previous_value: k.previous_revenue,\n                change_amount: k.change_amount, change_pct: k.change_pct },\n  findings: (a.findings || []).map((f) => ({ ...f, title_ar: f.severity === 'decline' ? 'انخفاض' : f.severity === 'growth' ? 'نمو' : 'ملاحظة',\n                                              title_en: f.severity === 'decline' ? 'Decline' : f.severity === 'growth' ? 'Growth' : 'Note' })),\n  recommendations: a.recommendations || [],\n  anomalies: a.anomalies || {},\n  charts: ctx.charts,\n  table: {\n    columns: [\n      { key: 'name_ar', ar: 'الاسم', en: 'Name', format: 'text' },\n      { key: 'current', ar: 'الشهر الحالي', en: 'Current', format: 'currency' },\n      { key: 'previous', ar: 'الشهر السابق', en: 'Previous', format: 'currency' },\n      { key: 'delta', ar: 'التغير', en: 'Change', format: 'currency_signed' },\n      { key: 'change_pct', ar: 'نسبة التغير %', en: 'Change %', format: 'percent' }\n    ],\n    rows: table\n  },\n  data_source: {\n    database: meta.database || 'PostgreSQL', tables: meta.tables || [],\n    row_count: meta.row_count || 0, rows_scanned: meta.row_count || 0,\n    primary_sql: meta.primary_sql || '', sql_generated_by: meta.sql_generated_by || 'gemini',\n    explanation_ar: meta.explanation_ar || '', explanation_en: meta.explanation_en || '',\n    period: { anchor: a.anchor, previous: a.previous }, currency: 'SAR'\n  },\n  execution: { mode: 'n8n', started_at: new Date().toISOString(),\n               agents: [{ agent: 'orchestrator', status: 'ok' }, { agent: 'data_query', status: 'ok' },\n                        { agent: 'analysis', status: 'ok' }, { agent: 'reporting', status: 'ok' }] },\n  warnings: [], error: null\n};\nreturn [{ json: report }];"
+      },
+      "id": "aa3c39bf-9397-59c0-a264-5e565d5643d5",
+      "name": "Assemble Structured Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO reports (question, language, intent, status, payload)\nVALUES (\n  '{{ String($json.question).replace(/'/g, \"''\") }}',\n  '{{ $json.language }}',\n  '{{ $json.intent.name }}',\n  'completed',\n  '{{ JSON.stringify($json).replace(/'/g, \"''\") }}'\n)\nRETURNING id;",
+        "options": {}
+      },
+      "id": "709792d0-744a-51ba-b7ff-bd6ee5774faa",
+      "name": "Persist Report",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1980,
+        60
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "Every answer becomes a report the manager can reopen and export.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// The INSERT ... RETURNING id result is merged back into the report payload.\nconst inserted = $input.first().json;\nconst report = $('Assemble Structured Report').first().json;\nreport.report_id = Number(inserted.id || 0) || null;\nreport.execution.report_saved_at = new Date().toISOString();\nreturn [{ json: report }];"
+      },
+      "id": "b46be01e-6e90-54a3-86c5-96bb86736a60",
+      "name": "Attach Report ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Last gate: guarantee the contract fields the frontend relies on.\nconst r = $json;\nr.execution.duration_ms = r.execution.duration_ms || 0;\nr.execution.workflow = 'orchestrator → data_query → analysis → reporting';\nr.execution.llm = 'gemini';\nr.agent = 'reporting';\n['status','question','language','intent','answer','key_metrics','comparison','findings',\n 'recommendations','anomalies','charts','table','data_source','execution','warnings'].forEach((key) => {\n  if (r[key] === undefined) throw new Error('FINAL_CONTRACT_MISSING: ' + key);\n});\nreturn [{ json: r }];"
+      },
+      "id": "baff0c43-209e-5de9-8b87-266b5f5e9a8d",
+      "name": "Format Final Agent Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        60
+      ]
+    }
+  ],
+  "connections": {
+    "Receive Analysis": {
+      "main": [
+        [
+          {
+            "node": "Build Chart Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Chart Data": {
+      "main": [
+        [
+          {
+            "node": "Build Narrative Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Narrative Prompt": {
+      "main": [
+        [
+          {
+            "node": "Gemini - Write Narrative",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini - Write Narrative": {
+      "main": [
+        [
+          {
+            "node": "Parse Narrative JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Narrative JSON": {
+      "main": [
+        [
+          {
+            "node": "Narrative Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Narrative Valid?": {
+      "main": [
+        [
+          {
+            "node": "Merge Narrative",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Template Narrative Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Template Narrative Fallback": {
+      "main": [
+        [
+          {
+            "node": "Merge Narrative",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Narrative": {
+      "main": [
+        [
+          {
+            "node": "Assemble Structured Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Structured Report": {
+      "main": [
+        [
+          {
+            "node": "Persist Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Report": {
+      "main": [
+        [
+          {
+            "node": "Attach Report ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Report ID": {
+      "main": [
+        [
+          {
+            "node": "Format Final Agent Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "versionId": "b8b81136-43e2-54e7-9a24-bada7cf16bf5",
+  "meta": {
+    "instanceId": "data-insight-ai"
+  },
+  "tags": []
+}

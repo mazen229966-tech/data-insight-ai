@@ -1,0 +1,55 @@
+=== DATA INSIGHT AI — PostgreSQL verification (2026-11-02T14:43:38Z) ===
+engine: PostgreSQL 17.11
+
+dialect: postgres
+schema introspection:
+- customers(id integer, full_name character varying, email character varying, city character varying, segment character varying)
+- products(id integer, name_en character varying, name_ar character varying, category character varying, unit_price numeric)
+- regions(id integer, name_en character varying, name_ar character varying, code character varying)
+- sales(id integer, product_id integer, customer_id integer, region_id integer, quantity integer, unit_price numeric, total_amount numeric, sale_date date, order_status character varying)
+- data range: sale_date between 2025-09-01 and 2026-10-31 (latest complete month = 2026-10)
+- order_status: 'completed' | 'pending' | 'cancelled' (KPIs use 'completed' only)
+
+[success] intent=monthly_total (rules) rows=54 ms=79
+   Q: ما إجمالي المبيعات خلال آخر شهر؟
+   A: إجمالي مبيعات أكتوبر 2026: 424,992 ر.س عبر 130 طلبًا بمتوسط قيمة 3,269 ر.س.
+   SQL: SELECT substr(cast(sale_date as text), 1, 7) AS month, SUM(total_amount) AS revenue, COUNT(*) AS orders, AVG(total_amount) AS avg_order_value, SUM(qua 
+
+[success] intent=period_comparison (rules) rows=55 ms=76
+   Q: قارن مبيعات الشهر الحالي بالشهر السابق.
+   A: انخفضت مبيعات أكتوبر 2026 بنسبة 22.2% لتصل إلى 424,992 ر.س مقابل 546,215 ر.س في سبتمبر 2026.
+   SQL: SELECT substr(cast(sale_date as text), 1, 7) AS month, SUM(total_amount) AS revenue, COUNT(*) AS orders, AVG(total_amount) AS avg_order_value, SUM(qua 
+
+[success] intent=top_products (rules) rows=48 ms=67
+   Q: ما أكثر ثلاثة منتجات مبيعاً؟
+   A: أكثر المنتجات مبيعًا في أكتوبر 2026: «منصة إدارة المبيعات السحابية» (133,343)، «حزمة الأمن السيبراني» (98,201)، «حزمة تحليل الأعمال برو» (76,215) ر.س.
+   SQL: SELECT p.name_ar, p.name_en, p.category, SUM(s.total_amount) AS revenue, SUM(s.quantity) AS units, COUNT(*) AS orders FROM sales s JOIN products p ON  
+
+[success] intent=region_performance (rules) rows=58 ms=68
+   Q: أي منطقة حققت أقل مبيعات؟
+   A: أعلى منطقة في أكتوبر 2026 هي «المنطقة الوسطى» بـ 143,510 ر.س، وأقلها «المنطقة الشمالية» بـ 35,804 ر.س.
+   SQL: SELECT r.name_ar, r.name_en, SUM(s.total_amount) AS revenue, COUNT(*) AS orders FROM sales s JOIN regions r ON r.id = s.region_id WHERE s.order_status 
+
+[success] intent=anomalies (rules) rows=233 ms=66
+   Q: هل توجد تغيرات غير طبيعية في المبيعات؟
+   A: أبرز شذوذ في آخر 90 يومًا: قفزة يوم 2026-09-17 بقيمة 51,939 ر.س (z = 5.06).
+   SQL: SELECT sale_date AS day, SUM(total_amount) AS revenue, COUNT(*) AS orders FROM sales WHERE order_status = 'completed' GROUP BY sale_date ORDER BY sale 
+
+[success] intent=decline_analysis (rules) rows=145 ms=78
+   Q: لماذا انخفضت المبيعات في المنطقة الشمالية؟
+   A: «المنطقة الشمالية»: 140,123 ← 35,804 ر.س (-74.4%). انخفضت مبيعات أكتوبر 2026 بنسبة 22.2% لتصل إلى 424,992 ر.س مقابل 546,215 ر.س في سبتمبر 2026.
+   SQL: SELECT substr(cast(sale_date as text), 1, 7) AS month, SUM(total_amount) AS revenue, COUNT(*) AS orders, AVG(total_amount) AS avg_order_value, SUM(qua 
+
+[success] intent=monthly_total (rules) rows=54 ms=69
+   Q: What were total sales last month?
+   A: Total sales for Oct 2026: 424,992 SAR across 130 orders (average order value 3,269 SAR).
+   SQL: SELECT substr(cast(sale_date as text), 1, 7) AS month, SUM(total_amount) AS revenue, COUNT(*) AS orders, AVG(total_amount) AS avg_order_value, SUM(qua 
+
+[success] intent=decline_analysis (rules) rows=145 ms=73
+   Q: Why did sales drop in the North region?
+   A: North: 140,123 → 35,804 SAR (-74.4%). Revenue fell 22.2% in Oct 2026 to 424,992 SAR versus 546,215 SAR in Sep 2026.
+   SQL: SELECT substr(cast(sale_date as text), 1, 7) AS month, SUM(total_amount) AS revenue, COUNT(*) AS orders, AVG(total_amount) AS avg_order_value, SUM(qua 
+
+dashboard KPIs: {'total_sales': 424992.21, 'total_orders': 130, 'avg_order_value': 3269.17, 'growth_pct': -22.2}
+tables: [('sales', 1962), ('products', 7), ('customers', 40), ('regions', 5), ('reports', 15), ('query_logs', 15)]
+meta: {'last_sale_date': '2026-10-31', 'total_revenue': 6432294.57}

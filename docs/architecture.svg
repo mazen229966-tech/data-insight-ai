@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 760" width="1160" height="760" font-family="Inter, Segoe UI, system-ui, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#070b18"/><stop offset="1" stop-color="#0a1224"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8b7cff"/><stop offset="1" stop-color="#6d4dff"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5ce1f0"/><stop offset="1" stop-color="#22a8c9"/>
+    </linearGradient>
+    <linearGradient id="green" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5ee9b5"/><stop offset="1" stop-color="#22b07d"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd166"/><stop offset="1" stop-color="#e0a21a"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#6a7096"/>
+    </marker>
+    <marker id="arrowV" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#9d8bff"/>
+    </marker>
+  </defs>
+
+  <rect width="1160" height="760" fill="url(#bg)"/>
+  <g opacity="0.06" stroke="#8b94c8">
+    <path d="M0 60h1160M0 140h1160M0 220h1160M0 300h1160M0 380h1160M0 460h1160M0 540h1160M0 620h1160M0 700h1160"/>
+    <path d="M80 0v760M240 0v760M400 0v760M560 0v760M720 0v760M880 0v760M1040 0v760"/>
+  </g>
+
+  <text x="40" y="52" fill="#e9edff" font-size="24" font-weight="700">DATA INSIGHT AI — System Architecture</text>
+  <text x="40" y="78" fill="#8b94c8" font-size="13">معمارية النظام · Multi-Agent Business Data Analyst · n8n + PostgreSQL + Gemini</text>
+
+  <!-- ============ layer 1: client ============ -->
+  <rect x="40" y="108" width="1080" height="128" rx="18" fill="#0e1430" stroke="#2a3260"/>
+  <text x="62" y="134" fill="#8b94c8" font-size="11" letter-spacing="2">01 · PRESENTATION LAYER</text>
+
+  <rect x="62" y="146" width="320" height="70" rx="12" fill="#131a38" stroke="#3a3f74"/>
+  <text x="82" y="172" fill="#e9edff" font-size="13" font-weight="600">Web App (HTML/CSS/JS)</text>
+  <text x="82" y="192" fill="#9aa3c8" font-size="11">Dashboard · Analyst · Reports · Data</text>
+  <text x="82" y="207" fill="#6f7896" font-size="10">AR/EN · RTL/LTR · responsive · SVG charts (no CDN)</text>
+
+  <rect x="400" y="146" width="200" height="70" rx="12" fill="#131a38" stroke="#3a3f74"/>
+  <text x="420" y="172" fill="#e9edff" font-size="13" font-weight="600">Voice input</text>
+  <text x="420" y="192" fill="#9aa3c8" font-size="11">MediaRecorder / upload</text>
+  <text x="420" y="207" fill="#6f7896" font-size="10">webm · mp3 · wav → backend</text>
+
+  <rect x="620" y="146" width="230" height="70" rx="12" fill="#131a38" stroke="#3a3f74"/>
+  <text x="640" y="172" fill="#e9edff" font-size="13" font-weight="600">Telegram (optional)</text>
+  <text x="640" y="192" fill="#9aa3c8" font-size="11">extra input channel</text>
+  <text x="640" y="207" fill="#6f7896" font-size="10">same webhook contract</text>
+
+  <rect x="870" y="146" width="228" height="70" rx="12" fill="#131a38" stroke="#3a3f74"/>
+  <text x="890" y="172" fill="#e9edff" font-size="13" font-weight="600">No secrets in the browser</text>
+  <text x="890" y="192" fill="#9aa3c8" font-size="11">API keys stay server-side</text>
+  <text x="890" y="207" fill="#6f7896" font-size="10">only relative /api/* calls</text>
+
+  <!-- ============ layer 2: local api ============ -->
+  <rect x="40" y="258" width="1080" height="140" rx="18" fill="#0e1430" stroke="#2a3260"/>
+  <text x="62" y="284" fill="#8b94c8" font-size="11" letter-spacing="2">02 · LOCAL API (FastAPI)</text>
+
+  <rect x="62" y="296" width="250" height="84" rx="12" fill="#131a38" stroke="#3a3f74"/>
+  <text x="82" y="320" fill="#e9edff" font-size="13" font-weight="600">/api/ask · /api/ask/audio</text>
+  <text x="82" y="340" fill="#9aa3c8" font-size="11">validation + orchestration proxy</text>
+  <text x="82" y="355" fill="#6f7896" font-size="10">AGENT_MODE = n8n | local</text>
+  <text x="82" y="370" fill="#6f7896" font-size="10">CORS solved by same-origin serving</text>
+
+  <rect x="330" y="296" width="250" height="84" rx="12" fill="#131a38" stroke="#3a3f74"/>
+  <text x="350" y="320" fill="#e9edff" font-size="13" font-weight="600">/api/dashboard · /api/data</text>
+  <text x="350" y="340" fill="#9aa3c8" font-size="11">KPI aggregates + catalogue</text>
+  <text x="350" y="355" fill="#6f7896" font-size="10">reads the same analytical DB</text>
+
+  <rect x="598" y="296" width="250" height="84" rx="12" fill="#131a38" stroke="#3a3f74"/>
+  <text x="618" y="320" fill="#e9edff" font-size="13" font-weight="600">/api/reports (+ CSV)</text>
+  <text x="618" y="340" fill="#9aa3c8" font-size="11">history · detail · export</text>
+  <text x="618" y="355" fill="#6f7896" font-size="10">UTF-8 BOM → Excel-safe Arabic</text>
+
+  <rect x="866" y="296" width="232" height="84" rx="12" fill="#131a38" stroke="#3a3f74"/>
+  <text x="886" y="320" fill="#e9edff" font-size="13" font-weight="600">Local agents (fallback)</text>
+  <text x="886" y="340" fill="#9aa3c8" font-size="11">same 4 agents in Python</text>
+  <text x="886" y="355" fill="#6f7896" font-size="10">demo works with no n8n/LLM</text>
+  <text x="886" y="370" fill="#6f7896" font-size="10">identical JSON contract</text>
+
+  <!-- ============ layer 3: n8n ============ -->
+  <rect x="40" y="418" width="1080" height="190" rx="18" fill="#0d1631" stroke="#3b2f74"/>
+  <text x="62" y="444" fill="#a08cff" font-size="11" letter-spacing="2">03 · n8n — MULTI-AGENT ORCHESTRATION (85 nodes / 5 workflows)</text>
+
+  <rect x="62" y="456" width="228" height="134" rx="12" fill="#171a3d" stroke="#6d4dff"/>
+  <text x="76" y="478" fill="#c4b5fd" font-size="10" letter-spacing="1">AGENT 1 · 40 NODES</text>
+  <text x="76" y="500" fill="#e9edff" font-size="13" font-weight="600">Orchestrator</text>
+  <text x="76" y="520" fill="#9aa3c8" font-size="10.5">Webhook → validate → STT</text>
+  <text x="76" y="536" fill="#9aa3c8" font-size="10.5">intent (Gemini + rules)</text>
+  <text x="76" y="552" fill="#9aa3c8" font-size="10.5">build task plan → route</text>
+  <text x="76" y="568" fill="#6f7896" font-size="10">error · empty · partial paths</text>
+
+  <rect x="304" y="456" width="228" height="134" rx="12" fill="#171a3d" stroke="#22a8c9"/>
+  <text x="318" y="478" fill="#a5f3fc" font-size="10" letter-spacing="1">AGENT 2 · 18 NODES</text>
+  <text x="318" y="500" fill="#e9edff" font-size="13" font-weight="600">Data Query Agent</text>
+  <text x="318" y="520" fill="#9aa3c8" font-size="10.5">information_schema inspect</text>
+  <text x="318" y="536" fill="#9aa3c8" font-size="10.5">LLM → SQL → validate</text>
+  <text x="318" y="552" fill="#9aa3c8" font-size="10.5">execute · normalise rows</text>
+  <text x="318" y="568" fill="#6f7896" font-size="10">baseline · dimensions · daily</text>
+
+  <rect x="546" y="456" width="228" height="134" rx="12" fill="#171a3d" stroke="#22b07d"/>
+  <text x="560" y="478" fill="#5ee9b5" font-size="10" letter-spacing="1">AGENT 3 · 12 NODES</text>
+  <text x="560" y="500" fill="#e9edff" font-size="13" font-weight="600">Analysis Agent</text>
+  <text x="560" y="520" fill="#9aa3c8" font-size="10.5">KPIs · MoM deltas</text>
+  <text x="560" y="536" fill="#9aa3c8" font-size="10.5">product / region impact</text>
+  <text x="560" y="552" fill="#9aa3c8" font-size="10.5">z-score anomalies</text>
+  <text x="560" y="568" fill="#6f7896" font-size="10">evidence-based findings</text>
+
+  <rect x="788" y="456" width="228" height="134" rx="12" fill="#171a3d" stroke="#e0a21a"/>
+  <text x="802" y="478" fill="#ffd166" font-size="10" letter-spacing="1">AGENT 4 · 12 NODES</text>
+  <text x="802" y="500" fill="#e9edff" font-size="13" font-weight="600">Reporting Agent</text>
+  <text x="802" y="520" fill="#9aa3c8" font-size="10.5">chart-ready JSON</text>
+  <text x="802" y="536" fill="#9aa3c8" font-size="10.5">grounded narrative</text>
+  <text x="802" y="552" fill="#9aa3c8" font-size="10.5">persist report</text>
+  <text x="802" y="568" fill="#6f7896" font-size="10">final response contract</text>
+
+  <!-- arrows between agents -->
+  <path d="M290 523 L304 523" stroke="#9d8bff" stroke-width="2" marker-end="url(#arrowV)"/>
+  <path d="M532 523 L546 523" stroke="#9d8bff" stroke-width="2" marker-end="url(#arrowV)"/>
+  <path d="M774 523 L788 523" stroke="#9d8bff" stroke-width="2" marker-end="url(#arrowV)"/>
+
+  <!-- ============ layer 4: data + ai ============ -->
+  <rect x="40" y="632" width="1080" height="104" rx="18" fill="#0e1430" stroke="#2a3260"/>
+  <text x="62" y="658" fill="#8b94c8" font-size="11" letter-spacing="2">04 · DATA + AI SERVICES</text>
+
+  <rect x="62" y="672" width="300" height="48" rx="11" fill="#131a38" stroke="#3a3f74"/>
+  <text x="78" y="692" fill="#e9edff" font-size="12" font-weight="600">PostgreSQL — analytical database</text>
+  <text x="78" y="708" fill="#6f7896" font-size="10">sales · products · regions · customers · 1,962 orders</text>
+
+  <rect x="380" y="672" width="230" height="48" rx="11" fill="#131a38" stroke="#3a3f74"/>
+  <text x="396" y="692" fill="#e9edff" font-size="12" font-weight="600">Google Gemini</text>
+  <text x="396" y="708" fill="#6f7896" font-size="10">intent · SQL · narrative · STT</text>
+
+  <rect x="628" y="672" width="230" height="48" rx="11" fill="#131a38" stroke="#3a3f74"/>
+  <text x="644" y="692" fill="#e9edff" font-size="12" font-weight="600">SQL guard</text>
+  <text x="644" y="708" fill="#6f7896" font-size="10">SELECT-only · allow-list · LIMIT</text>
+
+  <rect x="876" y="672" width="222" height="48" rx="11" fill="#131a38" stroke="#3a3f74"/>
+  <text x="892" y="692" fill="#e9edff" font-size="12" font-weight="600">Audit</text>
+  <text x="892" y="708" fill="#6f7896" font-size="10">reports + query_logs tables</text>
+
+  <!-- vertical flows -->
+  <path d="M580 218 L580 258" stroke="#6a7096" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="592" y="244" fill="#6a7096" font-size="10">HTTPS / JSON</text>
+  <path d="M580 398 L580 418" stroke="#6a7096" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="592" y="412" fill="#6a7096" font-size="10">webhook</text>
+  <path d="M902 590 L902 632" stroke="#6a7096" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="914" y="618" fill="#6a7096" font-size="10">SQL / LLM calls</text>
+  <path d="M212 590 L212 632" stroke="#6a7096" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>

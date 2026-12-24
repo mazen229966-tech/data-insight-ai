@@ -1,0 +1,1469 @@
+{
+  "name": "DI-AI 01 · Main Orchestrator",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "data-insight/ask",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "http://localhost:8000,http://localhost:3000,https://YOUR-FRONTEND.example.com",
+          "rawBody": false
+        }
+      },
+      "id": "7a1fe5d4-8e3a-5af5-b5e2-a63b68a56b1b",
+      "name": "Receive Analyst Question",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "notes": "Entry point. The frontend posts {question|audio_base64, language, session_id}.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Guard every field before an agent ever sees the request.\nconst body = $json.body || $json;\nconst question = (body.question || '').toString().trim();\nconst audio = body.audio_base64 || null;\nconst errors = [];\n\nif (!question && !audio) errors.push(\"Missing 'question' or 'audio_base64'.\");\nif (question && question.length < 3) errors.push(\"Question is too short.\");\nif (question && question.length > 800) errors.push(\"Question exceeds 800 characters.\");\nif (audio && String(audio).length > 20000000) errors.push(\"Audio payload exceeds ~15 MB.\");\n\nreturn [{\n  json: {\n    valid: errors.length === 0,\n    errors,\n    question,\n    audio_base64: audio,\n    audio_mime: (body.audio_mime || 'audio/webm').toString(),\n    language: (body.language || '').toString(),\n    source: (body.source || 'web').toString(),\n    session_id: (body.session_id || 'anonymous').toString(),\n    input_type: audio ? 'audio' : 'text',\n    received_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "b7753c3d-e0af-543f-8d3d-fbb2e9d3afa8",
+      "name": "Validate Incoming Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "notes": "Structural validation: length, audio size, input type detection.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cf1c6124-3f22-5554-ad47-cb5a32c05cc7",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8c9666de-e5d8-553a-a904-01266a186aa3",
+      "name": "Request Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "notes": "Rejects malformed requests before any LLM/database call.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', stage: 'validation', error: { message_en: $json.errors.join(' '), message_ar: 'الطلب غير صالح: ' + $json.errors.join(' ') } }) }}",
+        "options": {
+          "responseCode": 422,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "id": "9650e2c0-97be-59da-a2f6-4badc972baab",
+      "name": "Return 422 - Invalid Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "d5ef3abd-16a4-54b8-8b4c-d591c9e5fbc0",
+                    "leftValue": "={{ $json.input_type }}",
+                    "rightValue": "text",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "text"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "d5ef3abd-16a4-54b8-8b4c-d591c9e5fbc0",
+                    "leftValue": "={{ $json.input_type }}",
+                    "rightValue": "audio",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "audio"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e059ce68-7569-5aea-8414-db9787f36351",
+      "name": "Detect Input Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        660,
+        -140
+      ],
+      "notes": "Text goes straight to normalization; audio is transcribed first.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate the audio envelope and strip the data-URL prefix before STT.\nconst item = $json;\nconst mime = (item.audio_mime || 'audio/webm').split(';')[0].toLowerCase();\nconst allowed = ['audio/wav','audio/x-wav','audio/mpeg','audio/mp3','audio/webm',\n                 'audio/ogg','audio/mp4','audio/x-m4a','audio/aac','audio/flac'];\nif (!allowed.includes(mime)) {\n  throw new Error('UNSUPPORTED_AUDIO_FORMAT: ' + mime);\n}\nconst base64 = String(item.audio_base64 || '').replace(/^data:[^,]+,/, '');\nif (!base64) throw new Error('EMPTY_AUDIO_PAYLOAD');\nreturn [{ json: { ...item, audio_mime: mime, audio_base64: base64,\n                  audio_bytes: Math.round(base64.length * 0.75) } }];"
+      },
+      "id": "86c3d130-1042-5405-bca0-9fbc373fec6f",
+      "name": "Prepare Audio Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.GEMINI_MODEL || 'gemini-2.5-flash' }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'Transcribe this business question exactly (Arabic or English). Keep numbers, product names and region names. Never translate, never add commentary. Return JSON: {\"text\":\"<transcript>\",\"language\":\"ar\" or \"en\"}' },{ inline_data: { mime_type: $json.audio_mime, data: $json.audio_base64 } } ] }],generationConfig: { temperature: 0, responseMimeType: 'application/json', maxOutputTokens: 512 } }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "4236505e-1515-552f-8f99-f5f7013e39b5",
+      "name": "Gemini STT - Transcribe Audio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -260
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GEMINI_API_KEY_CRED_ID",
+          "name": "Gemini API Key (x-goog-api-key)"
+        }
+      },
+      "notes": "Speech-to-text through the multimodal Gemini endpoint (Arabic + English).",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pull the transcript out of the Gemini candidate payload.\nlet text = '', language = '';\ntry {\n  const raw = $json.candidates[0].content.parts[0].text;\n  const parsed = JSON.parse(raw);\n  text = (parsed.text || '').trim();\n  language = (parsed.language || '').trim();\n} catch (e) {\n  text = '';\n}\nif (!text) throw new Error('STT_FAILED: the transcription service returned no text.');\n\nconst sessionId = $('Validate Incoming Request').first().json.session_id;\nreturn [{ json: {\n  valid: true, question: text, language, input_type: 'audio', source: 'voice',\n  session_id: sessionId, transcribed: true, received_at: new Date().toISOString()\n} }];"
+      },
+      "id": "cd15c438-f9cd-5570-a6c2-39bf4d5fee3e",
+      "name": "Extract Transcription",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -260
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "options": {}
+      },
+      "id": "9d909cb2-0bd6-581a-8727-d0cd9ead8a6f",
+      "name": "Merge Text & Voice Paths",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Collapse whitespace, strip noise, detect Arabic vs English, keep provenance.\nconst out = [];\nfor (const item of $input.all()) {\n  const d = item.json;\n  const question = (d.question || '').toString().replace(/\\s+/g, ' ').trim();\n  if (!question) continue;\n  const arabic = (question.match(/[\\u0600-\\u06FF]/g) || []).length;\n  const latin = (question.match(/[A-Za-z]/g) || []).length;\n  const language = (d.language === 'ar' || d.language === 'en')\n    ? d.language : (arabic >= latin ? 'ar' : 'en');\n  out.push({ json: { question, language, input_type: d.input_type || 'text',\n                     source: d.source || 'web', session_id: d.session_id || 'anonymous',\n                     transcribed: !!d.transcribed, received_at: d.received_at } });\n}\nif (!out.length) throw new Error('NO_QUESTION: nothing usable after normalization.');\nreturn out;"
+      },
+      "id": "79c31a28-5575-59a3-9c08-15fe84b91201",
+      "name": "Normalize Question + Detect Language",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -20
+      ],
+      "notes": "Single normalized contract for every downstream agent.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT MAX(sale_date)::text AS last_sale_date\nFROM sales\nWHERE order_status = 'completed';",
+        "options": {}
+      },
+      "id": "2c7b02dd-09a3-5dbe-b21e-f4f226870f6e",
+      "name": "Fetch Latest Sale Date",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        -20
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "The reference period is anchored on the DATA, not on the wall clock.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// anchor = latest complete month with data; previous = the month before it.\nconst row = $input.first().json;\nconst last = (row.last_sale_date || '').toString().slice(0, 10);\nif (!last) throw new Error('EMPTY_DATABASE: the sales table has no completed orders.');\nconst anchor = last.slice(0, 7);\nconst [y, m] = anchor.split('-').map(Number);\nconst previous = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;\nreturn [{ json: { last_sale_date: last, anchor, previous } }];"
+      },
+      "id": "9b27a405-0d86-5061-bfe8-c1c350f7f65f",
+      "name": "Resolve Analysis Period",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The orchestrator prompt: intent taxonomy + grounding rules.\nconst q = $('Normalize Question + Detect Language').first().json;\nconst period = $json;\nconst prompt = `You are the ORCHESTRATOR of a business data analyst system.\nClassify the manager's question into exactly one intent:\nmonthly_total | period_comparison | decline_analysis | top_products | region_performance | anomalies | sales_trend\nRules: if the question asks WHY sales fell choose decline_analysis. Never invent an intent.\nLatest month with data: ${period.anchor}. Previous month: ${period.previous}.\nQuestion (language=${q.language}): \"${q.question}\"\nReturn JSON: {\"intent\":\"...\",\"confidence\":0.0,\"reasoning_ar\":\"...\",\"reasoning_en\":\"...\"}`;\nreturn [{ json: { prompt, body: { contents: [{ role: 'user', parts: [{ text: prompt }] }],\n  generationConfig: { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 512 } } } }];"
+      },
+      "id": "13f5729b-2b84-51c2-9bf8-26e9e7bb1069",
+      "name": "Build Intent Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $env.GEMINI_MODEL || 'gemini-2.5-flash' }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 45000,
+          "retry": {
+            "retry": {
+              "maxTries": 2,
+              "waitBetweenTries": 1200
+            }
+          }
+        }
+      },
+      "id": "7cfdaec3-c15d-5ee3-9712-921c3bfd7f7b",
+      "name": "Gemini - Classify Intent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        -20
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GEMINI_API_KEY_CRED_ID",
+          "name": "Gemini API Key (x-goog-api-key)"
+        }
+      },
+      "notes": "LLM reasoning step: intent + confidence + explanation.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Tolerant JSON parsing: models sometimes wrap the object in code fences.\nconst raw = $json.candidates?.[0]?.content?.parts?.[0]?.text || '';\nconst match = String(raw).match(/\\{[\\s\\S]*\\}/);\nif (!match) return [{ json: { parsed: false, reason: 'NO_JSON' } }];\nlet data;\ntry { data = JSON.parse(match[0]); } catch (e) { return [{ json: { parsed: false, reason: 'BAD_JSON' } }]; }\nconst allowed = ['monthly_total','period_comparison','decline_analysis','top_products',\n                 'region_performance','anomalies','sales_trend'];\nif (!allowed.includes(data.intent)) return [{ json: { parsed: false, reason: 'UNKNOWN_INTENT', raw: data.intent } }];\nreturn [{ json: { parsed: true, intent: data.intent,\n  confidence: Number(data.confidence) || 0.8,\n  reasoning_ar: data.reasoning_ar || '', reasoning_en: data.reasoning_en || '',\n  method: 'gemini' } }];"
+      },
+      "id": "38fba6a0-ab91-5529-9071-e22eaba41222",
+      "name": "Parse Intent JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "3fdf0bdf-8efb-520f-a85e-6d4f948171a1",
+              "leftValue": "={{ $json.parsed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f51e021c-d3b1-5266-a502-4c37d19db994",
+      "name": "Intent Parsed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deterministic Arabic/English keyword engine: the workflow still works when\n// the LLM key is missing, quota-limited or the model returns junk.\nconst q = $('Normalize Question + Detect Language').first().json.question.toLowerCase();\nconst keywords = {\n  decline_analysis: ['لماذا','سبب','أسباب','انخفض','انخفاض','تراجع','هبوط','why','reason','decline','drop','decrease'],\n  period_comparison: ['قارن','مقارنة','مقابل','بالمقارنة','الفرق','compare','comparison','versus','vs','previous month','last month'],\n  anomalies: ['غير طبيعي','شاذ','شذوذ','قفزة','anomal','unusual','abnormal','spike','outlier'],\n  top_products: ['أكثر المنتجات','المنتجات الأكثر','أفضل المنتجات','top products','best selling','top 3'],\n  region_performance: ['منطقة','مناطق','أقل مبيعات','أعلى مبيعات','region','regions','lowest','highest','worst'],\n  sales_trend: ['اتجاه','آخر 12','12 شهر','trend','last year','over time'],\n  monthly_total: ['إجمالي','اجمالي','كم','المبيعات','total','how much','revenue','sales']\n};\nconst priority = { decline_analysis: 7, period_comparison: 6, anomalies: 5,\n                   region_performance: 4, top_products: 3, sales_trend: 2, monthly_total: 1 };\nconst scores = {};\nfor (const [intent, words] of Object.entries(keywords)) {\n  scores[intent] = words.reduce((acc, w) => acc + (q.includes(w) ? 1 : 0), 0);\n}\nif (scores.decline_analysis && /انخفض|تراجع|decline|drop|why/.test(q)) scores.decline_analysis += 2;\nlet best = 'monthly_total', bestScore = 0;\nfor (const [intent, score] of Object.entries(scores)) {\n  if (score > bestScore || (score === bestScore && priority[intent] > priority[best])) {\n    best = intent; bestScore = score;\n  }\n}\nreturn [{ json: { parsed: true, intent: best, confidence: bestScore ? 0.7 : 0.4,\n  reasoning_ar: 'تم تحديد نوع التحليل بقواعد الكلمات المفتاحية.', \n  reasoning_en: 'Intent derived from the deterministic keyword engine.',\n  method: 'rules' } }];"
+      },
+      "id": "fbd7e200-ec9b-52dd-9a7e-0d5fc36e0834",
+      "name": "Rule-Based Intent Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        140
+      ],
+      "notes": "Guarantees a usable intent even with no LLM available.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "options": {}
+      },
+      "id": "ac8c09b5-5f11-5fe5-893e-5a076afd2221",
+      "name": "Merge Intent Paths",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        3300,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Routing decision: turn the intent into an explicit plan for the sub-agents.\nconst intent = $input.first().json;\nconst q = $('Normalize Question + Detect Language').first().json;\nconst period = $('Resolve Analysis Period').first().json;\n\nconst plans = {\n  monthly_total:      { needs_comparison: true,  needs_products: true,  needs_regions: true,  needs_daily_anomalies: false },\n  period_comparison:  { needs_comparison: true,  needs_products: true,  needs_regions: true,  needs_daily_anomalies: false },\n  decline_analysis:   { needs_comparison: true,  needs_products: true,  needs_regions: true,  needs_daily_anomalies: true  },\n  top_products:       { needs_comparison: true,  needs_products: true,  needs_regions: false, needs_daily_anomalies: false },\n  region_performance: { needs_comparison: true,  needs_products: false, needs_regions: true,  needs_daily_anomalies: false },\n  anomalies:          { needs_comparison: true,  needs_products: false, needs_regions: false, needs_daily_anomalies: true  },\n  sales_trend:        { needs_comparison: true,  needs_products: false, needs_regions: false, needs_daily_anomalies: false }\n};\nconst plan = Object.assign({ data_query: true, analysis: true, reporting: true },\n                            plans[intent.intent] || plans.monthly_total);\n\nreturn [{ json: {\n  question: q.question, language: q.language, source: q.source, session_id: q.session_id,\n  intent: intent.intent, confidence: intent.confidence, method: intent.method,\n  reasoning_ar: intent.reasoning_ar, reasoning_en: intent.reasoning_en,\n  anchor: period.anchor, previous: period.previous, last_sale_date: period.last_sale_date,\n  plan_json: JSON.stringify(plan), depth: plan.needs_daily_anomalies ? 'deep' : 'quick'\n} }];"
+      },
+      "id": "4c367a25-0756-56e6-90c4-cf28eb667983",
+      "name": "Build Task Plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        40
+      ],
+      "notes": "Converts intent into the agent contract (this is the real routing step).",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "5f0117c5-405f-5c91-99b5-0c0a765421f9",
+                    "leftValue": "={{ $json.depth }}",
+                    "rightValue": "deep",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "deep"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "id": "5f0117c5-405f-5c91-99b5-0c0a765421f9",
+                    "leftValue": "={{ $json.depth }}",
+                    "rightValue": "quick",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "quick"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2cf633f3-d0df-555a-a2a6-72e2c748e6e4",
+      "name": "Route by Analysis Depth",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        3740,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d1",
+              "name": "request",
+              "value": "={{ $json }}",
+              "type": "object"
+            },
+            {
+              "id": "d2",
+              "name": "scan",
+              "value": "deep",
+              "type": "string"
+            },
+            {
+              "id": "d3",
+              "name": "max_rows",
+              "value": 5000,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "aa3da60d-6857-5984-98bf-ac4a9db1d436",
+      "name": "Configure Deep Scan Request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3960,
+        -80
+      ],
+      "notes": "Deep scan: 90-day daily series + full drill-down (why-questions, anomalies).",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "q1",
+              "name": "request",
+              "value": "={{ $json }}",
+              "type": "object"
+            },
+            {
+              "id": "q2",
+              "name": "scan",
+              "value": "quick",
+              "type": "string"
+            },
+            {
+              "id": "q3",
+              "name": "max_rows",
+              "value": 1000,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0b03e00d-c2d4-5d0a-b012-206dac12cdaf",
+      "name": "Configure Quick Metric Request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3960,
+        140
+      ],
+      "notes": "Quick metric: headline numbers and rankings, smaller result sets.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "<<REPLACE_WITH_WORKFLOW_ID>>",
+          "mode": "list",
+          "cachedResultName": "DI-AI 02 · Data Query Agent"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "question": "={{ $json.request.question }}",
+            "language": "={{ $json.request.language }}",
+            "intent": "={{ $json.request.intent }}",
+            "anchor": "={{ $json.request.anchor }}",
+            "previous": "={{ $json.request.previous }}",
+            "plan": "={{ $json.request.plan_json }}",
+            "scan": "={{ $json.scan }}",
+            "max_rows": "={{ $json.max_rows }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "8ca9c755-5530-569f-a01c-d54679e2895f",
+      "name": "Call Data Query Agent",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        4180,
+        30
+      ],
+      "notes": "Sub-workflow #2 — schema inspection, SQL generation, guarded execution.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// A query result is only usable when rows exist AND the SQL was accepted.\nconst r = $input.first().json;\nconst rows = Number(r.row_count || 0);\nconst errors = r.errors || [];\nconst malformed = !r || !r.bundle || !r.data_source;\nreturn [{ json: {\n  malformed,\n  usable: rows > 0 && !r.rejected && !malformed,\n  row_count: rows,\n  query_result: r,\n  reason: r.rejected ? (r.rejection_reason || 'SQL rejected') : (rows === 0 ? 'EMPTY_RESULT' : ''),\n  warnings: errors.length ? ['بعض الاستعلامات المساندة لم تُنفّذ.'] : []\n} }];"
+      },
+      "id": "f61d4485-fe50-541e-9f8c-7a2714c72998",
+      "name": "Validate Query Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        30
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "ebfc85d4-17b4-5e2c-92cd-6474aee9b9b7",
+              "leftValue": "={{ $json.malformed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6de0649a-215a-526e-9b5c-304a589333e7",
+      "name": "Unexpected Agent Response?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4620,
+        30
+      ],
+      "notes": "Guards against a sub-agent returning a malformed contract.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "bb69f90c-8fd5-59cb-a4a2-8544a4a499bc",
+              "leftValue": "={{ $json.usable }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "22135a43-b5d5-5477-9ac4-4dbd48f6b2fb",
+      "name": "Data Available?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4840,
+        30
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO query_logs (question, generated_sql, row_count, duration_ms, status, error_message)\nVALUES (\n  '{{ $('Build Task Plan').first().json.question.replace(/'/g, \"''\") }}',\n  '{{ String($json.query_result.data_source?.primary_sql || '').replace(/'/g, \"''\") }}',\n  {{ $json.row_count }}, 0, 'empty',\n  '{{ String($json.reason).replace(/'/g, \"''\") }}'\n);",
+        "options": {}
+      },
+      "id": "c7e3c70c-a919-5648-b8ad-ac5d55632c1a",
+      "name": "Log Empty Result",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4840,
+        200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Honest limitation instead of an invented answer.\nconst ctx = $('Build Task Plan').first().json;\nconst reason = $json.reason || 'EMPTY_RESULT';\nreturn [{ json: {\n  status: 'empty_result',\n  question: ctx.question,\n  language: ctx.language,\n  intent: { name: ctx.intent, confidence: ctx.confidence, method: ctx.method },\n  answer: {\n    title_ar: 'لا توجد بيانات كافية',\n    title_en: 'Not enough data',\n    short_ar: 'لم تُرجع قاعدة البيانات أي سجلات مطابقة للفترة المطلوبة، لذلك لا يمكن حساب مؤشرات موثوقة.',\n    short_en: 'The database returned no matching rows for the requested period, so no reliable KPI can be computed.',\n    summary_ar: '', summary_en: ''\n  },\n  key_metrics: [], charts: [], findings: [], recommendations: [],\n  anomalies: { status: 'not_available', anomalies: [] },\n  data_source: { primary_sql: $json.query_result?.data_source?.primary_sql || '', rows_scanned: 0 },\n  execution: { mode: 'n8n', workflow: '01 Main Orchestrator', reason,\n               finished_at: new Date().toISOString() },\n  warnings: [{ ar: 'النظام لم يخمّن أي رقم؛ السبب: ' + reason,\n               en: 'The system did not guess any figure. Reason: ' + reason }]\n} }];"
+      },
+      "id": "c46f1823-b6b3-59c6-8c34-18cb44ca926d",
+      "name": "Build No-Data Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5060,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "id": "6bea84c6-3764-5f2e-9a14-2fc28a0ebc24",
+      "name": "Return No-Data Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        5280,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "<<REPLACE_WITH_WORKFLOW_ID>>",
+          "mode": "list",
+          "cachedResultName": "DI-AI 03 · Analysis Agent"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "question": "={{ $('Build Task Plan').first().json.question }}",
+            "language": "={{ $('Build Task Plan').first().json.language }}",
+            "intent": "={{ $('Build Task Plan').first().json.intent }}",
+            "anchor": "={{ $('Build Task Plan').first().json.anchor }}",
+            "previous": "={{ $('Build Task Plan').first().json.previous }}",
+            "plan": "={{ $('Build Task Plan').first().json.plan_json }}",
+            "bundle_json": "={{ JSON.stringify($json.query_result.bundle) }}",
+            "row_count": "={{ $json.row_count }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "073b4b59-8a61-5576-a82f-d08010357788",
+      "name": "Call Analysis Agent",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        4840,
+        30
+      ],
+      "notes": "Sub-workflow #3 — KPIs, deltas, contributions, z-score anomalies.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cf1c6124-3f22-5554-ad47-cb5a32c05cc7",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "134ced2c-4f8c-5f42-97c6-179566d88691",
+      "name": "Analysis Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5060,
+        30
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Degraded but transparent: the analysis failed, the numbers that were read are kept.\nconst ctx = $('Build Task Plan').first().json;\nreturn [{ json: {\n  status: 'partial',\n  question: ctx.question, language: ctx.language,\n  intent: { name: ctx.intent, confidence: ctx.confidence, method: ctx.method },\n  answer: {\n    title_ar: 'تحليل غير مكتمل', title_en: 'Incomplete analysis',\n    short_ar: 'تم استخراج البيانات لكن تعذّر إكمال التحليل الكامل.',\n    short_en: 'Data was retrieved but the full analysis could not be completed.',\n    summary_ar: '', summary_en: ''\n  },\n  key_metrics: [], charts: [], findings: [], recommendations: [], anomalies: {},\n  data_source: { rows_scanned: $('Validate Query Result').first().json.row_count },\n  execution: { mode: 'n8n', workflow: '01 Main Orchestrator', failed_agent: 'analysis',\n               finished_at: new Date().toISOString() },\n  warnings: [{ ar: 'لم تكتمل مرحلة التحليل؛ الأرقام المعروضة من الاستعلام فقط.',\n               en: 'The analysis stage did not complete; only query output is shown.' }]\n} }];"
+      },
+      "id": "0b42e3c5-ea87-52ec-9ad1-b9980ee6faab",
+      "name": "Build Partial Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5280,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "id": "f1533fdc-5744-50b4-bd0b-0e81e843eaff",
+      "name": "Return Partial Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        5500,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "<<REPLACE_WITH_WORKFLOW_ID>>",
+          "mode": "list",
+          "cachedResultName": "DI-AI 04 · Reporting Agent"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "question": "={{ $('Build Task Plan').first().json.question }}",
+            "language": "={{ $('Build Task Plan').first().json.language }}",
+            "intent": "={{ $('Build Task Plan').first().json.intent }}",
+            "confidence": "={{ $('Build Task Plan').first().json.confidence }}",
+            "method": "={{ $('Build Task Plan').first().json.method }}",
+            "plan": "={{ $('Build Task Plan').first().json.plan_json }}",
+            "analysis_json": "={{ JSON.stringify($json) }}",
+            "query_meta_json": "={{ JSON.stringify($('Validate Query Result').first().json.query_result.data_source) }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "05b054c6-30c9-5690-ad1f-abdf5db8d8e0",
+      "name": "Call Reporting Agent",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        5280,
+        30
+      ],
+      "notes": "Sub-workflow #4 — charts, narrative, persistence, response contract.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Contract check before anything is returned to the browser.\nconst report = $input.first().json;\nconst required = ['status', 'question', 'answer', 'key_metrics', 'charts', 'findings'];\nconst missing = required.filter((k) => report[k] === undefined);\nif (missing.length) throw new Error('REPORT_CONTRACT_VIOLATION: ' + missing.join(', '));\nreport.execution = report.execution || {};\nreport.execution.mode = 'n8n';\nreport.execution.workflow = '01 Main Orchestrator';\nreport.execution.agents = [\n  { agent: 'orchestrator', status: 'ok', method: $('Build Task Plan').first().json.method },\n  { agent: 'data_query', status: 'ok', rows: $('Validate Query Result').first().json.row_count },\n  { agent: 'analysis', status: 'ok' },\n  { agent: 'reporting', status: 'ok' }\n];\nreport.execution.finished_at = new Date().toISOString();\nreturn [{ json: report }];"
+      },
+      "id": "3b351170-03cc-5d27-b257-6df23f427541",
+      "name": "Validate Report Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5500,
+        30
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO query_logs (question, generated_sql, row_count, duration_ms, status, error_message)\nVALUES (\n  '{{ String($json.question).replace(/'/g, \"''\") }}',\n  '{{ String($json.data_source?.primary_sql || '').replace(/'/g, \"''\") }}',\n  {{ Number($json.data_source?.rows_scanned || 0) }}, 0, 'success', ''\n);",
+        "options": {}
+      },
+      "id": "2002ce20-e666-52a0-be8a-34fa022af6a8",
+      "name": "Log Execution to query_logs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5720,
+        30
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_READONLY_CRED_ID",
+          "name": "Postgres - Analytics Read-Only"
+        }
+      },
+      "notes": "Audit trail: every question, its SQL and the row count.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// The n8n run id is useful in the audit trail and for demo explanations.\nconst report = $('Validate Report Payload').first().json;\nreport.execution.n8n_execution_id = $execution.id;\nreport.execution.workflow_name = $workflow.name;\nreport.source = 'n8n';\nreturn [{ json: report }];"
+      },
+      "id": "ab1ae655-402c-5be5-9078-55e7493cdc68",
+      "name": "Format Final Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5940,
+        30
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "id": "2ea06527-f984-5965-a58e-b327f55104df",
+      "name": "Return Analysis JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        6160,
+        30
+      ],
+      "notes": "Single JSON contract consumed by the web frontend.",
+      "notesInFlow": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Used by the error path: never leak stack traces or credentials.\nconst ctx = (() => { try { return $('Build Task Plan').first().json; } catch (e) { return {}; } })();\nreturn [{ json: {\n  status: 'error',\n  question: ctx.question || '',\n  language: ctx.language || 'ar',\n  error: {\n    code: 'AGENT_EXECUTION_FAILED',\n    message_en: 'The analysis could not be completed. Please retry or check the database connection.',\n    message_ar: 'تعذّر إكمال التحليل. أعد المحاولة أو تحقّق من اتصال قاعدة البيانات.',\n    detail: String($json.error || $json.message || '').slice(0, 300)\n  },\n  execution: { mode: 'n8n', finished_at: new Date().toISOString(), agents: [] }\n} }];"
+      },
+      "id": "3c31bea8-a0b5-5284-a164-7e78e296dd7f",
+      "name": "Build Error Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5060,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "responseCode": 502,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        }
+      },
+      "id": "f4530297-2925-54f5-a321-726b4ef5129e",
+      "name": "Return Error JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        5280,
+        260
+      ],
+      "notes": "Last-resort path: a clear message instead of a stack trace.",
+      "notesInFlow": false
+    }
+  ],
+  "connections": {
+    "Receive Analyst Question": {
+      "main": [
+        [
+          {
+            "node": "Validate Incoming Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Incoming Request": {
+      "main": [
+        [
+          {
+            "node": "Request Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Valid?": {
+      "main": [
+        [
+          {
+            "node": "Detect Input Type",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return 422 - Invalid Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detect Input Type": {
+      "main": [
+        [
+          {
+            "node": "Merge Text & Voice Paths",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Audio Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Audio Payload": {
+      "main": [
+        [
+          {
+            "node": "Gemini STT - Transcribe Audio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini STT - Transcribe Audio": {
+      "main": [
+        [
+          {
+            "node": "Extract Transcription",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Transcription": {
+      "main": [
+        [
+          {
+            "node": "Merge Text & Voice Paths",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Text & Voice Paths": {
+      "main": [
+        [
+          {
+            "node": "Normalize Question + Detect Language",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Question + Detect Language": {
+      "main": [
+        [
+          {
+            "node": "Fetch Latest Sale Date",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Latest Sale Date": {
+      "main": [
+        [
+          {
+            "node": "Resolve Analysis Period",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Analysis Period": {
+      "main": [
+        [
+          {
+            "node": "Build Intent Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Intent Prompt": {
+      "main": [
+        [
+          {
+            "node": "Gemini - Classify Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini - Classify Intent": {
+      "main": [
+        [
+          {
+            "node": "Parse Intent JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Intent JSON": {
+      "main": [
+        [
+          {
+            "node": "Intent Parsed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Intent Parsed?": {
+      "main": [
+        [
+          {
+            "node": "Merge Intent Paths",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rule-Based Intent Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rule-Based Intent Fallback": {
+      "main": [
+        [
+          {
+            "node": "Merge Intent Paths",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Intent Paths": {
+      "main": [
+        [
+          {
+            "node": "Build Task Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Task Plan": {
+      "main": [
+        [
+          {
+            "node": "Route by Analysis Depth",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Analysis Depth": {
+      "main": [
+        [
+          {
+            "node": "Configure Deep Scan Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Configure Quick Metric Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure Deep Scan Request": {
+      "main": [
+        [
+          {
+            "node": "Call Data Query Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure Quick Metric Request": {
+      "main": [
+        [
+          {
+            "node": "Call Data Query Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Data Query Agent": {
+      "main": [
+        [
+          {
+            "node": "Validate Query Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Query Result": {
+      "main": [
+        [
+          {
+            "node": "Unexpected Agent Response?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unexpected Agent Response?": {
+      "main": [
+        [
+          {
+            "node": "Build Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Data Available?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Error Response": {
+      "main": [
+        [
+          {
+            "node": "Return Error JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Data Available?": {
+      "main": [
+        [
+          {
+            "node": "Call Analysis Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Empty Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Empty Result": {
+      "main": [
+        [
+          {
+            "node": "Build No-Data Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build No-Data Response": {
+      "main": [
+        [
+          {
+            "node": "Return No-Data Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Analysis Agent": {
+      "main": [
+        [
+          {
+            "node": "Analysis Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analysis Valid?": {
+      "main": [
+        [
+          {
+            "node": "Call Reporting Agent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Partial Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Partial Response": {
+      "main": [
+        [
+          {
+            "node": "Return Partial Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Reporting Agent": {
+      "main": [
+        [
+          {
+            "node": "Validate Report Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Report Payload": {
+      "main": [
+        [
+          {
+            "node": "Log Execution to query_logs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Execution to query_logs": {
+      "main": [
+        [
+          {
+            "node": "Format Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Final Response": {
+      "main": [
+        [
+          {
+            "node": "Return Analysis JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "versionId": "8bcfdc7f-63c0-591a-b79d-8801abbeec4a",
+  "meta": {
+    "instanceId": "data-insight-ai"
+  },
+  "tags": []
+}

@@ -1,0 +1,27 @@
+# secrets
+.env
+*.env
+!.env.example
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# data & logs
+backend/data/*.db
+backend/data/reports/
+*.log
+*.dump
+
+# node / tests
+node_modules/
+package-lock.json
+.playwright-cli/
+docs/screenshots/*.tmp.png
+
+# os
+.DS_Store
+Thumbs.db

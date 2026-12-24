@@ -1,0 +1,11 @@
+workflow                               nodes  conns  js  status
+--------------------------------------------------------------------------
+01_main_orchestrator.json                 40     42  15  OK
+02_data_query_agent.json                  18     18   7  OK
+03_analysis_agent.json                    12     13   9  OK
+04_reporting_agent.json                   12     12   7  OK
+05_error_handler.json                      3      2   1  OK
+--------------------------------------------------------------------------
+TOTAL nodes: 85 (requirement: at least 35 connected nodes)
+node inventory written to docs/WORKFLOW_NODES.md
+specialised agent workflows: 3

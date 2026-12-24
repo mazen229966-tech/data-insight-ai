@@ -1,0 +1,54 @@
+
+Meta & health
+  PASS  health endpoint — {"ok": true, "dialect": "sqlite", "detail": ""}
+  PASS  database reachable — sqlite
+  PASS  public config (no secrets)
+  PASS  dashboard KPIs from the database — sales=424992.21, orders=130
+  PASS  dashboard series — 14 months
+  PASS  data catalogue — sales rows = 1962
+
+Text input — Arabic & English
+  PASS  Arabic question returns a real answer — إجمالي مبيعات أكتوبر 2026: 424,992 ر.س عبر 130 طلبًا بمتوسط قيمة 3,269
+  PASS  answer carries the executed SQL — SELECT substr(sale_date, 1, 7) AS month,
+       SUM(total_am
+  PASS  report is persisted — report_id=52
+  PASS  English question detected as EN — Total sales for Oct 2026: 424,992 SAR across 130 orders (ave
+
+Demo questions from the evaluation script
+  PASS  period comparison → period_comparison — got period_comparison (rules)
+  PASS  top products → top_products — got top_products (rules)
+  PASS  lowest region → region_performance — got region_performance (rules)
+  PASS  anomalies → anomalies — got anomalies (rules)
+  PASS  why decline → decline_analysis — got decline_analysis (rules)
+  PASS  month-over-month comparison computed — 546214.67 → 424992.21 (-22.2%)
+  PASS  comparison charts produced — bar, line
+  PASS  z-score anomaly detection — 1 flagged day(s)
+  PASS  decline analysis names a cause — تغيّرت المبيعات بنسبة -22.2% مقارنة بالشهر السابق (546,215 ← 424,992).
+  PASS  decline analysis recommends actions
+
+SQL guard & failure paths
+  PASS  unsafe SQL rejected — 6/6 blocked
+  PASS  safe SQL allowed and LIMIT applied — LIMIT 5000
+  PASS  empty result handled (no crash) — SUM over zero rows returns NULL
+  PASS  too-short question rejected — Question is too short.
+  PASS  too-long question rejected
+  PASS  unknown report → 404
+  PASS  speech-to-text failure is explicit — "Speech-to-text requires GEMINI_API_KEY to be configured."
+
+Reports & export
+  PASS  reports list — 21 reports
+  PASS  report detail
+  PASS  CSV export — 21 lines, text/csv; charset=utf-8
+  PASS  CSV is Arabic-safe (BOM)
+
+Static frontend
+  PASS  index.html served
+  PASS  /css/styles.css served — 31172 bytes
+  PASS  /js/app.js served — 40260 bytes
+  PASS  /js/charts.js served — 18835 bytes
+  PASS  /js/i18n.js served — 12793 bytes
+  PASS  /js/demo-data.js served — 168025 bytes
+
+==============================================================
+PASSED: 37   FAILED: 0
+All checks passed — the system answers from PostgreSQL/SQLite data end to end.
